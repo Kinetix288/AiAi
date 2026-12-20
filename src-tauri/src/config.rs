@@ -8,6 +8,10 @@ use crate::paths::PortablePaths;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub ui: Ui,
+    #[serde(default)]
+    pub downloads: Downloads,
     pub general: GeneralConfig,
     pub network: NetworkConfig,
     pub browser: BrowserConfig,
@@ -97,6 +101,10 @@ pub struct ActiveConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelConfig {
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub note: String,
     pub display_name: String,
     pub model_path: String,
     #[serde(default)]
@@ -238,6 +246,8 @@ impl AppConfig {
         models.insert(
             "qwen4-heretic-v3".to_string(),
             ModelConfig {
+                pinned: false,
+                note: String::new(),
                 display_name: "Qwen4-35B-A3B Heretic v3".to_string(),
                 model_path: default_model_path,
                 alias: "qwen4-heretic".to_string(),
@@ -271,6 +281,8 @@ impl AppConfig {
         );
 
         Self {
+            ui: Ui::default(),
+            downloads: Downloads::default(),
             general: GeneralConfig {
                 server_exe,
                 models_dir,
@@ -493,4 +505,56 @@ preset = "balanced"
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Ui {
+    pub accent: String,
+    pub scale: u8,
+    pub notify_on_ready: bool,
+}
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            accent: "#FF4D1A".into(),
+            scale: 100,
+            notify_on_ready: false,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Downloads {
+    pub download_connections: usize,
+    pub download_bandwidth_mbps: u32,
+    pub hf_token: String,
+}
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            download_connections: 8,
+            download_bandwidth_mbps: 0,
+            hf_token: String::new(),
+        }
+    }
+}
+#[test]
+fn snapshot_ui_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("ui-{}", rand::random::<u64>()));
+    let mut cfg = AppConfig::default_for_root(&dir);
+    cfg.ui.scale = 125;
+    cfg.ui.accent = "#30D158".into();
+    let backup = dir.join("cache/config.backup.toml");
+    let live = dir.join("config.toml");
+    cfg.save_atomic(&backup).unwrap();
+    AppConfig::default_for_root(&dir)
+        .save_atomic(&live)
+        .unwrap();
+    AppConfig::load_from_file(&backup)
+        .unwrap()
+        .save_atomic(&live)
+        .unwrap();
+    assert_eq!(cfg, AppConfig::load_from_file(&live).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
 }

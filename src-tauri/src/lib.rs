@@ -2,6 +2,8 @@ pub mod benchmark;
 pub mod config;
 pub mod defender;
 pub mod dxgi;
+mod fast_download;
+mod flag_codec;
 pub mod hf_importer;
 pub mod icons;
 pub mod logs;
@@ -117,10 +119,7 @@ async fn switch_preset(
 }
 
 #[tauri::command]
-async fn toggle_lan_mode(
-    app: AppHandle,
-    mgr: State<'_, Arc<ServerManager>>,
-) -> Result<(), String> {
+async fn toggle_lan_mode(app: AppHandle, mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
     let mgr = Arc::clone(&mgr);
     mgr.toggle_lan_mode(app).await
 }
@@ -268,10 +267,7 @@ async fn start_hf_import(
 }
 
 #[tauri::command]
-fn cancel_hf_import(
-    mgr: State<'_, Arc<ServerManager>>,
-    cleanup_parts: bool,
-) -> Result<(), String> {
+fn cancel_hf_import(mgr: State<'_, Arc<ServerManager>>, cleanup_parts: bool) -> Result<(), String> {
     mgr.cancel_hf_import(cleanup_parts)
 }
 
@@ -424,6 +420,11 @@ pub fn run(
             cancel_hf_import,
             get_model_profile,
             save_model_profile,
+            preview_command,
+            preferences,
+            local_model,
+            model_update,
+            hf_importer::search_hf,
             pick_gguf_file,
             list_running_apps,
             update_watchlist,
@@ -495,4 +496,206 @@ pub fn run(
         }
         _ => {}
     });
+}
+
+#[tauri::command]
+fn preferences(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    action: String,
+    ui: Option<config::Ui>,
+    downloads: Option<config::Downloads>,
+    args: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let mut cfg = mgr.config_clone();
+    let backup = mgr.paths.root.join("cache/config.backup.toml");
+    match action.as_str() {
+        "snapshot" => cfg.save_atomic(&backup)?,
+        "restore" | "save" => {
+            if action == "restore" {
+                cfg = AppConfig::load_from_file(&backup)?;
+            } else {
+                cfg.ui = ui.ok_or("Missing UI settings")?;
+                if !matches!(cfg.ui.scale, 100 | 110 | 125)
+                    || !regex::Regex::new("^#[a-fA-F0-9]{6}$")
+                        .unwrap()
+                        .is_match(&cfg.ui.accent)
+                {
+                    return Err("Invalid appearance".into());
+                }
+                cfg.downloads = downloads.ok_or("Missing download settings")?;
+                cfg.downloads.download_connections =
+                    cfg.downloads.download_connections.clamp(1, 16);
+                cfg.fallback.oom_extra_args = args.ok_or("Missing fallback")?;
+            }
+            mgr.paths.validate(&cfg)?;
+            cfg.save_atomic(&mgr.paths.config_path)?;
+            reload_config_file(app, mgr)?;
+        }
+        "get" => {}
+        _ => return Err("Unknown action".into()),
+    }
+    Ok(
+        serde_json::json!({"ui":cfg.ui,"downloads":cfg.downloads,"args":cfg.fallback.oom_extra_args}),
+    )
+}
+#[tauri::command]
+async fn local_model(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    path: String,
+    mode: String,
+) -> Result<String, String> {
+    let mgr = Arc::clone(&mgr);
+    tokio::task::spawn_blocking(move || {
+        use std::{fs, path::PathBuf};
+        let source = PathBuf::from(path);
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid file")?
+            .to_lowercase();
+        if !source.is_file() || !name.ends_with(".gguf") || name.starts_with("mmproj") {
+            return Err("Select a model GGUF".into());
+        }
+        let mut files = models::siblings(&source);
+        let first = files.first().ok_or("Missing shards")?.clone();
+        if let Some(c) = regex::Regex::new(r"-\d{5}-of-(\d{5})\.gguf$")
+            .unwrap()
+            .captures(&name)
+        {
+            if files.len() != c[1].parse::<usize>().unwrap_or_default() {
+                return Err("Incomplete shard set".into());
+            }
+        }
+        let projector = models::projector(&source);
+        let description = format!(
+            "{} shard(s) · {}",
+            files.len(),
+            projector.as_deref().unwrap_or("No projector")
+        );
+        if mode == "inspect" {
+            return Ok(description);
+        }
+        let model_files = files.len();
+        if let Some(p) = projector {
+            files.push(p.into())
+        }
+        let cfg = mgr.config_clone();
+        let root = mgr.paths.root.join("models");
+        let slug = regex::Regex::new("[^a-z0-9]+")
+            .unwrap()
+            .replace_all(name.trim_end_matches(".gguf"), "-")
+            .trim_matches('-')
+            .to_string();
+        if slug.is_empty() || cfg.models.contains_key(&slug) {
+            return Err("Invalid or duplicate model ID".into());
+        }
+        let dest = root.join(&slug);
+        mgr.paths.check_write(&dest)?;
+        let target = match mode.as_str() {
+            "link" => first,
+            "copy" | "move" => {
+                let portable = mgr.paths.root.canonicalize().map_err(|e| e.to_string())?;
+                if mode == "move"
+                    && cfg.models.values().any(|m| {
+                        files.iter().any(|p| {
+                            p.canonicalize().ok()
+                                == mgr.paths.resolve_path(&m.model_path).canonicalize().ok()
+                        })
+                    })
+                {
+                    return Err("Cannot move a configured model".into());
+                }
+                if mode == "move"
+                    && files
+                        .iter()
+                        .any(|f| !f.canonicalize().is_ok_and(|p| p.starts_with(&portable)))
+                {
+                    return Err("Use Copy or Link for external files.".into());
+                }
+                let size = files
+                    .iter()
+                    .try_fold(0u64, |sum, f| fs::metadata(f).map(|m| sum + m.len()))
+                    .map_err(|e| e.to_string())?;
+                if win32_process::get_disk_space(&root)
+                    .map_err(|e| e.to_string())?
+                    .free_bytes
+                    < size
+                {
+                    return Err("Insufficient space".into());
+                }
+                fs::create_dir(&dest).map_err(|e| e.to_string())?;
+                for file in &files {
+                    let out = dest.join(file.file_name().unwrap());
+                    fs::copy(file, &out).map_err(|e| e.to_string())?;
+                    if mode == "move"
+                        && updates::compute_sha256_streaming(file).map_err(|e| e.to_string())?
+                            != updates::compute_sha256_streaming(&out).map_err(|e| e.to_string())?
+                    {
+                        return Err("Copy verification failed, originals kept".into());
+                    }
+                }
+                dest.join(first.file_name().unwrap())
+            }
+            _ => return Err("Unknown mode".into()),
+        };
+        let mut profile = AppConfig::default_for_root(&mgr.paths.root)
+            .models
+            .into_values()
+            .next()
+            .unwrap();
+        profile.alias = slug.clone();
+        profile.display_name = slug.clone();
+        profile.model_path = target.to_string_lossy().into_owned();
+        profile.hf_repo.clear();
+        mgr.save_model_profile(&app, slug.clone(), profile)?;
+        if mode == "move" {
+            // The projector can be shared by sibling models. Keep its original.
+            for file in files.into_iter().take(model_files) {
+                fs::remove_file(file).map_err(|e| e.to_string())?
+            }
+            mgr.reload_config(&app)?;
+        }
+        Ok(slug)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn model_update(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    model_id: String,
+    apply: bool,
+) -> Result<serde_json::Value, String> {
+    mgr.update_shards(&app, &model_id, apply).await
+}
+
+#[tauri::command]
+fn preview_command(
+    mgr: State<'_, Arc<ServerManager>>,
+    profile: Option<ModelConfig>,
+    preset: Option<String>,
+    fallback: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    let mut cfg = mgr.config_clone();
+    let model = match profile {
+        Some(p) => p,
+        None => mgr.get_model_profile(&cfg.active.model)?,
+    };
+    let use_fallback = fallback.is_some();
+    if let Some(args) = fallback {
+        cfg.fallback.oom_extra_args = args
+    }
+    let args = server::assemble_server_args(
+        &cfg,
+        &model,
+        preset.as_deref().unwrap_or(&cfg.active.preset),
+        use_fallback,
+        &mgr.paths,
+    );
+    let mut result = vec![cfg.general.server_exe];
+    result.extend(server::redact_cli_args(&args));
+    Ok(result)
 }

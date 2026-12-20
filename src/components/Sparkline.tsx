@@ -48,7 +48,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
         </span>
       </div>
 
-      <div className="relative bg-[#121316] border border-[#262930] rounded-[2px] overflow-hidden">
+      <div className="relative bg-[#121316] border border-[#262930] rounded-lg overflow-hidden">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-[76px] block"
@@ -87,7 +87,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
             <>
               <polyline
                 fill="none"
-                stroke="#FF4D1A"
+                stroke="var(--accent)"
                 strokeWidth="2"
                 strokeLinejoin="miter"
                 points={points}
@@ -97,7 +97,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
                 y={Math.max(0, lastY - 3)}
                 width="6"
                 height="6"
-                fill="#FF4D1A"
+                fill="var(--accent)"
               />
             </>
           ) : (

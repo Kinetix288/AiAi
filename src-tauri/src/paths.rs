@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct PortablePaths {
     pub root: PathBuf,
+    pub window_state: PathBuf,
     pub config_path: PathBuf,
     pub webview_data_dir: PathBuf,
     pub hash_cache_path: PathBuf,
@@ -58,6 +59,7 @@ impl PortablePaths {
 
         Self {
             root,
+            window_state: cache_dir.join("window_state.json"),
             config_path,
             webview_data_dir,
             hash_cache_path,
@@ -81,6 +83,42 @@ impl PortablePaths {
         std::fs::create_dir_all(cache_dir)?;
         std::fs::create_dir_all(cache_dir.join("webview2"))?;
         std::fs::create_dir_all(&self.webview_data_dir)?;
+        Ok(())
+    }
+}
+
+impl PortablePaths {
+    pub fn check_write(&self, path: &Path) -> Result<(), String> {
+        let root = self.root.canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(&self.root)
+            || path
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+        {
+            return Err("Destination outside portable folder".into());
+        }
+        let ancestor = path
+            .ancestors()
+            .find(|p| p.exists())
+            .ok_or("Missing root")?;
+        if !ancestor
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(root)
+        {
+            return Err("Destination links outside portable folder".into());
+        }
+        Ok(())
+    }
+    pub fn validate(&self, cfg: &crate::config::AppConfig) -> Result<(), String> {
+        for p in [
+            &cfg.general.logs_dir,
+            &cfg.general.cache_dir,
+            &cfg.general.models_dir,
+            &cfg.general.server_exe,
+        ] {
+            self.check_write(&self.resolve_path(p))?
+        }
         Ok(())
     }
 }

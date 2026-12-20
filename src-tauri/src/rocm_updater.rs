@@ -1,11 +1,11 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
+#[cfg(test)]
+use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -21,65 +21,29 @@ pub struct RocmUpdateProgress {
 pub async fn download_zip_with_progress<F>(
     url: &str,
     dest_path: &Path,
+    opts: &crate::config::Downloads,
     mut on_progress: F,
 ) -> Result<(), String>
 where
-    F: FnMut(Option<u8>, u64, Option<u64>),
+    F: FnMut(Option<u8>, u64, Option<u64>, f64, usize),
 {
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create updates cache dir: {}", e))?;
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent("AIAI-Launcher/0.1.0")
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Download request failed: {}", e))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Download failed with HTTP {}", resp.status()));
-    }
-
-    let total = resp.content_length();
     let tmp_path = dest_path.with_extension("zip.part");
-    let mut file = File::create(&tmp_path)
-        .map_err(|e| format!("Failed to create {}: {}", tmp_path.display(), e))?;
-
-    let mut downloaded: u64 = 0;
-    let mut last_reported_pct: Option<u8> = None;
-    let mut stream = resp.bytes_stream();
-
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("Download stream error: {}", e))?;
-        file.write_all(&chunk)
-            .map_err(|e| format!("Failed writing download chunk: {}", e))?;
-        downloaded += chunk.len() as u64;
-
-        let pct = total.map(|t| {
-            if t == 0 {
-                100
-            } else {
-                ((downloaded.saturating_mul(100)) / t).min(100) as u8
-            }
-        });
-
-        if pct != last_reported_pct {
-            last_reported_pct = pct;
-            on_progress(pct, downloaded, total);
-        }
-    }
-
-    file.flush()
-        .map_err(|e| format!("Failed flushing downloaded file: {}", e))?;
-    drop(file);
-
+    let (_keep, rx) = tokio::sync::watch::channel(false);
+    crate::fast_download::fetch(url, &tmp_path, "", opts, rx, |done, total, speed, n| {
+        on_progress(
+            Some((done.saturating_mul(100) / total) as u8),
+            done,
+            Some(total),
+            speed,
+            n,
+        )
+    })
+    .await?;
     fs::rename(&tmp_path, dest_path)
         .map_err(|e| format!("Failed finalizing zip {}: {}", dest_path.display(), e))?;
 
@@ -259,10 +223,7 @@ where
             }
             if had_existing && bak_dir.exists() {
                 if let Err(restore_err) = fs::rename(&bak_dir, install_dir) {
-                    return Err(format!(
-                        "{} (AND rollback failed: {})",
-                        err, restore_err
-                    ));
+                    return Err(format!("{} (AND rollback failed: {})", err, restore_err));
                 }
             }
             Err(format!("Update failed and rolled back cleanly: {}", err))

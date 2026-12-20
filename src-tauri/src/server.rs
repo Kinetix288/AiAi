@@ -18,9 +18,7 @@ use crate::benchmark::{self, BenchmarkHistory, BenchmarkHistoryEntry, BenchmarkR
 use crate::config::{AppConfig, ModelConfig, StartupMode};
 use crate::defender::{self, DefenderCheckResult};
 use crate::dxgi;
-use crate::hf_importer::{
-    self, HfImportProgress, HfQuantEntry, HfRepoInspection,
-};
+use crate::hf_importer::{self, HfImportProgress, HfQuantEntry, HfRepoInspection};
 use crate::icons::ServerStateKind;
 use crate::logs::{self, LogPair, LogTailChunk};
 use crate::models::{self, DiscoveredModel};
@@ -95,7 +93,7 @@ struct InnerState {
     benchmark_history: BenchmarkHistory,
     hf_importing: bool,
     hf_cancel: Option<watch::Sender<bool>>,
-    hf_active_dest_dir: Option<PathBuf>,
+    cleanup_import: bool,
     last_log_pair: Option<LogPair>,
     initial_update_triggered: bool,
     last_status_note: Option<String>,
@@ -112,63 +110,7 @@ pub struct ServerManager {
     inner: StdMutex<InnerState>,
 }
 
-fn canonical_flag_key(flag: &str) -> &str {
-    match flag {
-        "--ctx-size" | "-c" => "-c",
-        "--model" | "-m" => "-m",
-        "--n-gpu-layers" | "-ngl" => "-ngl",
-        "--flash-attn" | "-fa" => "-fa",
-        "--parallel" | "-np" => "-np",
-        "--cache-type-k" | "-ctk" => "-ctk",
-        "--cache-type-v" | "-ctv" => "-ctv",
-        other => other,
-    }
-}
-
-fn is_standalone_bool_flag(flag: &str) -> bool {
-    matches!(
-        flag,
-        "--jinja"
-            | "--metrics"
-            | "--no-reasoning-preserve"
-            | "--mlock"
-            | "--no-mmap"
-            | "--cont-batching"
-            | "--no-cont-batching"
-            | "--webui"
-            | "--no-webui"
-    )
-}
-
-fn append_dedup_layer(pairs: &mut Vec<(String, Option<String>)>, tokens: &[String]) {
-    let mut i = 0;
-    while i < tokens.len() {
-        let tok = &tokens[i];
-        let (flag, val) = if tok.starts_with('-') {
-            if !is_standalone_bool_flag(tok)
-                && i + 1 < tokens.len()
-                && !tokens[i + 1].starts_with('-')
-            {
-                let v = tokens[i + 1].clone();
-                i += 2;
-                (tok.clone(), Some(v))
-            } else {
-                i += 1;
-                (tok.clone(), None)
-            }
-        } else {
-            i += 1;
-            (tok.clone(), None)
-        };
-
-        let key = canonical_flag_key(&flag);
-        if let Some(pos) = pairs.iter().position(|(f, _)| canonical_flag_key(f) == key) {
-            pairs.remove(pos);
-        }
-        pairs.push((flag, val));
-    }
-}
-
+use crate::flag_codec::append_dedup_layer;
 /// Pure, deterministic CLI argument builder for `llama-server.exe`.
 /// Merges core flags, `base_args`, selected preset args, optional `--lora`,
 /// `extra_args`, and optional `fallback.oom_extra_args`, deduplicating single-value flags
@@ -320,7 +262,7 @@ impl ServerManager {
                 benchmark_history,
                 hf_importing: false,
                 hf_cancel: None,
-                hf_active_dest_dir: None,
+                cleanup_import: false,
                 last_log_pair: None,
                 initial_update_triggered: false,
                 last_status_note: None,
@@ -538,20 +480,20 @@ impl ServerManager {
 
         let logs_dir = self.paths.resolve_path(&cfg.general.logs_dir);
         if cfg.general.kv_cache_persistence {
-            let slots_dir = self.paths.resolve_path(&cfg.general.cache_dir).join("slots");
+            let slots_dir = self
+                .paths
+                .resolve_path(&cfg.general.cache_dir)
+                .join("slots");
             let _ = std::fs::create_dir_all(&slots_dir);
         }
-        let log_pair = match logs::prepare_run_logs(
-            &logs_dir,
-            &cfg.active.model,
-            cfg.general.max_logs,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_error_state(&app, None, e.clone(), Vec::new());
-                return Err(e);
-            }
-        };
+        let log_pair =
+            match logs::prepare_run_logs(&logs_dir, &cfg.active.model, cfg.general.max_logs) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.set_error_state(&app, None, e.clone(), Vec::new());
+                    return Err(e);
+                }
+            };
 
         let out_file = OpenOptions::new()
             .create(true)
@@ -712,6 +654,14 @@ impl ServerManager {
             if guard.active_run_id != run_id {
                 return;
             }
+            if guard.config.ui.notify_on_ready && matches!(guard.status, ServerStateKind::Loading) {
+                unsafe {
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                        windows::Win32::UI::WindowsAndMessaging::MB_OK,
+                    );
+                }
+                Self::send_toast(&app, "AIAI Launcher", "Model ready");
+            }
             guard.status = ServerStateKind::Ready;
             guard.loading_started_ms = None;
             guard.crash_info = None;
@@ -783,7 +733,8 @@ impl ServerManager {
                 if resp.status().is_success() {
                     if let Ok(json) = resp.json::<serde_json::Value>().await {
                         let (is_generating, fingerprint) = parse_slots_activity(&json);
-                        if is_generating || (!fingerprint.is_empty() && fingerprint != last_fingerprint)
+                        if is_generating
+                            || (!fingerprint.is_empty() && fingerprint != last_fingerprint)
                         {
                             last_activity = Instant::now();
                             last_fingerprint = fingerprint;
@@ -1062,6 +1013,7 @@ impl ServerManager {
 
     pub fn reload_config(&self, app: &AppHandle) -> Result<Option<String>, String> {
         let new_cfg = AppConfig::load_from_file(&self.paths.config_path)?;
+        self.paths.validate(&new_cfg)?;
         let logs_dir = self.paths.resolve_path(&new_cfg.general.logs_dir);
         let cache_dir = self.paths.resolve_path(&new_cfg.general.cache_dir);
         let _ = self.paths.ensure_dirs(&logs_dir, &cache_dir);
@@ -1071,12 +1023,12 @@ impl ServerManager {
 
         let hotkey_changed = {
             let mut guard = self.inner.lock().unwrap();
-            let changed = if guard.config.ergonomics.global_hotkey != new_cfg.ergonomics.global_hotkey
-            {
-                Some(new_cfg.ergonomics.global_hotkey.clone())
-            } else {
-                None
-            };
+            let changed =
+                if guard.config.ergonomics.global_hotkey != new_cfg.ergonomics.global_hotkey {
+                    Some(new_cfg.ergonomics.global_hotkey.clone())
+                } else {
+                    None
+                };
             guard.config = new_cfg;
             guard.models = discovered;
             guard.last_status_note = Some("Config reloaded from config.toml".to_string());
@@ -1117,6 +1069,7 @@ impl ServerManager {
             server_exe,
             hf_repo,
             local_shards,
+            self.config_clone().downloads.hf_token,
             self.paths.hash_cache_path.clone(),
         )
         .await;
@@ -1242,14 +1195,9 @@ impl ServerManager {
 
         self.emit_state(&app);
 
-        let res = benchmark::run_speed_test(
-            port,
-            api_key.as_deref(),
-            &model_id,
-            &model_name,
-            &preset,
-        )
-        .await;
+        let res =
+            benchmark::run_speed_test(port, api_key.as_deref(), &model_id, &model_name, &preset)
+                .await;
 
         let llama_build = {
             let (cached, server_exe) = {
@@ -1304,15 +1252,12 @@ impl ServerManager {
                 return Err("ROCm runtime update already in progress".to_string());
             }
 
-            let runtime = guard
-                .updates
-                .as_ref()
-                .map(|u| &u.runtime)
-                .ok_or_else(|| "Run 'Check Now' first to discover the latest ROCm release".to_string())?;
-            let url = runtime
-                .asset_url
-                .clone()
-                .ok_or_else(|| "No Windows gfx110X .zip asset found in latest release".to_string())?;
+            let runtime = guard.updates.as_ref().map(|u| &u.runtime).ok_or_else(|| {
+                "Run 'Check Now' first to discover the latest ROCm release".to_string()
+            })?;
+            let url = runtime.asset_url.clone().ok_or_else(|| {
+                "No Windows gfx110X .zip asset found in latest release".to_string()
+            })?;
             let name = runtime
                 .asset_name
                 .clone()
@@ -1349,7 +1294,11 @@ impl ServerManager {
 
         let result: Result<(), String> = async {
             if was_active {
-                emit_progress("stopping", None, "Stopping llama-server and releasing VRAM...".into());
+                emit_progress(
+                    "stopping",
+                    None,
+                    "Stopping llama-server and releasing VRAM...".into(),
+                );
                 self.stop_internal().await;
                 {
                     let mut guard = self.inner.lock().unwrap();
@@ -1360,29 +1309,45 @@ impl ServerManager {
                 tokio::time::sleep(Duration::from_millis(cooldown_ms)).await;
             }
 
+            if !asset_url.starts_with("https://github.com/lemonade-sdk/llamacpp-rocm/")
+                || hf_importer::sanitize_basename(&asset_name)? != asset_name
+                || !asset_name.ends_with(".zip")
+            {
+                return Err("Invalid ROCm release asset".into());
+            }
             let zip_path = cache_dir.join("updates").join(&asset_name);
-            emit_progress("downloading", Some(0), format!("Downloading {}...", asset_name));
+            self.paths.check_write(&zip_path)?;
+            emit_progress(
+                "downloading",
+                Some(0),
+                format!("Downloading {}...", asset_name),
+            );
 
             let app_dl = app.clone();
-            rocm_updater::download_zip_with_progress(&asset_url, &zip_path, |pct, done, total| {
-                let mb_done = done as f64 / (1024.0 * 1024.0);
-                let msg = match total {
-                    Some(t) => format!(
-                        "Downloading... {:.1} / {:.1} MB",
-                        mb_done,
-                        t as f64 / (1024.0 * 1024.0)
-                    ),
-                    None => format!("Downloading... {:.1} MB", mb_done),
-                };
-                let _ = app_dl.emit(
-                    "rocm-update-progress",
-                    RocmUpdateProgress {
-                        stage: "downloading".to_string(),
-                        percent: pct,
-                        message: msg,
-                    },
-                );
-            })
+            rocm_updater::download_zip_with_progress(
+                &asset_url,
+                &zip_path,
+                &self.config_clone().downloads,
+                |pct, done, total, speed, n| {
+                    let mb_done = done as f64 / (1024.0 * 1024.0);
+                    let msg = match total {
+                        Some(t) => format!(
+                            "Downloading... {:.1} / {:.1} MB · {speed:.1} MB/s · {n} conn",
+                            mb_done,
+                            t as f64 / (1024.0 * 1024.0)
+                        ),
+                        None => format!("Downloading... {:.1} MB", mb_done),
+                    };
+                    let _ = app_dl.emit(
+                        "rocm-update-progress",
+                        RocmUpdateProgress {
+                            stage: "downloading".to_string(),
+                            percent: pct,
+                            message: msg,
+                        },
+                    );
+                },
+            )
             .await?;
 
             emit_progress(
@@ -1403,7 +1368,11 @@ impl ServerManager {
             .await
             .map_err(|e| format!("Update task panicked: {}", e))??;
 
-            emit_progress("done", Some(100), "ROCm0 verified! Runtime updated cleanly.".into());
+            emit_progress(
+                "done",
+                Some(100),
+                "ROCm0 verified! Runtime updated cleanly.".into(),
+            );
             Ok(())
         }
         .await;
@@ -1413,7 +1382,8 @@ impl ServerManager {
             guard.rocm_updating = false;
             match &result {
                 Ok(()) => {
-                    guard.last_status_note = Some("ROCm runtime updated and verified (ROCm0)".into());
+                    guard.last_status_note =
+                        Some("ROCm runtime updated and verified (ROCm0)".into());
                 }
                 Err(e) => {
                     guard.last_status_note = Some(format!("ROCm update error: {}", e));
@@ -1424,7 +1394,7 @@ impl ServerManager {
 
         if result.is_ok() {
             // Automatically remove stale downloaded .zip files after a successful ROCm update
-            let _ = storage::clear_directory_contents(&cache_dir.join("updates"));
+            let _ = std::fs::remove_file(cache_dir.join("updates").join(&asset_name));
 
             // Refresh version check
             let mgr_u = Arc::clone(self);
@@ -1504,13 +1474,7 @@ impl ServerManager {
 
         let resolved_flags = models::resolve_model_config(&cfg, &discovered, &cfg.active.model)
             .map(|mc| {
-                let args = assemble_server_args(
-                    &cfg,
-                    &mc,
-                    &cfg.active.preset,
-                    false,
-                    &self.paths,
-                );
+                let args = assemble_server_args(&cfg, &mc, &cfg.active.preset, false, &self.paths);
                 redact_cli_args(&args).join(" ")
             })
             .unwrap_or_else(|| "<model not resolved>".to_string());
@@ -1557,7 +1521,12 @@ impl ServerManager {
             let guard = self.inner.lock().unwrap();
             self.paths.resolve_path(&guard.config.general.models_dir)
         };
-        hf_importer::inspect_hf_repo(&repo_input, &models_dir).await
+        hf_importer::inspect_hf_repo(
+            &repo_input,
+            &models_dir,
+            &self.config_clone().downloads.hf_token,
+        )
+        .await
     }
 
     pub async fn start_hf_import(
@@ -1567,6 +1536,18 @@ impl ServerManager {
         quant: HfQuantEntry,
         custom_slug: Option<String>,
     ) -> Result<(), String> {
+        let repo_id = hf_importer::parse_hf_repo_input(&repo_id)?;
+        if quant.shards.is_empty() {
+            return Err("No shards".into());
+        }
+        for shard in &quant.shards {
+            if hf_importer::sanitize_basename(&shard.path)? != shard.filename
+                || !shard.filename.to_lowercase().ends_with(".gguf")
+                || shard.download_url != hf_importer::build_hf_download_url(&repo_id, &shard.path)
+            {
+                return Err("Invalid shard".into());
+            }
+        }
         let (slug, dest_dir, models_dir, mut cancel_rx) = {
             let mut guard = self.inner.lock().unwrap();
             if guard.hf_importing {
@@ -1597,6 +1578,12 @@ impl ServerManager {
 
             let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
             let dest_dir = models_dir.join(&slug);
+            if guard.config.models.contains_key(&slug) {
+                return Err(
+                    "Model ID already configured. Use Update Now or a different folder.".into(),
+                );
+            }
+            self.paths.check_write(&dest_dir)?;
 
             // Pre-check disk space accounting for any bytes already present for resume
             let already = hf_importer::bytes_already_on_disk(&dest_dir, &quant.shards);
@@ -1610,24 +1597,22 @@ impl ServerManager {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             guard.hf_importing = true;
             guard.hf_cancel = Some(cancel_tx);
-            guard.hf_active_dest_dir = Some(dest_dir.clone());
+            guard.cleanup_import = false;
             (slug, dest_dir, models_dir, cancel_rx)
         };
 
         self.emit_state(&app);
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(3600))
-            .user_agent("AIAI-Launcher/0.1.0")
-            .build()
-            .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-
+        let client = self.config_clone().downloads;
         let shard_total = quant.shards.len();
         let total_bytes = quant.total_bytes;
         let mut completed_bytes: u64 = 0;
 
         let result: Result<(), String> = async {
             for (idx, shard) in quant.shards.iter().enumerate() {
+                if *cancel_rx.borrow() {
+                    return Err("Cancelled".into());
+                }
                 let app_p = app.clone();
                 let repo_p = repo_id.clone();
                 let slug_p = slug.clone();
@@ -1641,7 +1626,7 @@ impl ServerManager {
                     shard,
                     &self.paths.hash_cache_path,
                     &mut cancel_rx,
-                    |shard_done, speed_mbps, stage| {
+                    |shard_done, speed_mbps, stage, connections| {
                         let overall_done = base_done.saturating_add(shard_done);
                         let percent = if total_bytes > 0 {
                             ((overall_done.saturating_mul(100)) / total_bytes).min(100) as u8
@@ -1670,7 +1655,7 @@ impl ServerManager {
                                 fname_p
                             ),
                             _ => format!(
-                                "Downloading shard {}/{}: {}",
+                                "Downloading shard {}/{}: {} · {connections} conn",
                                 idx + 1,
                                 shard_total,
                                 fname_p
@@ -1699,6 +1684,9 @@ impl ServerManager {
                 .await?;
 
                 completed_bytes = completed_bytes.saturating_add(shard.size);
+                if *cancel_rx.borrow() {
+                    return Err("Cancelled".into());
+                }
             }
             Ok(())
         }
@@ -1709,7 +1697,17 @@ impl ServerManager {
             let mut guard = self.inner.lock().unwrap();
             guard.hf_importing = false;
             guard.hf_cancel = None;
-            guard.hf_active_dest_dir = None;
+            if guard.cleanup_import {
+                for file in &quant.shards {
+                    for suffix in [".part", ".part.meta.json"] {
+                        let _ = std::fs::remove_file(
+                            dest_dir.join(format!("{}{suffix}", file.filename)),
+                        );
+                    }
+                }
+                let _ = std::fs::remove_dir(&dest_dir);
+                guard.cleanup_import = false;
+            }
 
             match &result {
                 Ok(()) => {
@@ -1767,46 +1765,13 @@ impl ServerManager {
     }
 
     pub fn cancel_hf_import(&self, cleanup_parts: bool) -> Result<(), String> {
-        let (tx_opt, dest_opt) = {
-            let mut guard = self.inner.lock().unwrap();
-            (guard.hf_cancel.take(), guard.hf_active_dest_dir.clone())
-        };
-
-        if let Some(tx) = tx_opt {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(tx) = g.hf_cancel.take() {
+            g.cleanup_import = cleanup_parts;
             let _ = tx.send(true);
         }
-
-        if cleanup_parts {
-            if let Some(dest) = dest_opt {
-                std::thread::spawn(move || {
-                    // Brief wait so stream file handle closes cleanly before removal
-                    std::thread::sleep(Duration::from_millis(350));
-                    if let Ok(entries) = std::fs::read_dir(&dest) {
-                        for entry in entries.flatten() {
-                            let p = entry.path();
-                            if p.extension()
-                                .and_then(|e| e.to_str())
-                                .map(|e| e.eq_ignore_ascii_case("part"))
-                                .unwrap_or(false)
-                            {
-                                let _ = std::fs::remove_file(&p);
-                            }
-                        }
-                    }
-                    // Remove destination folder only if now completely empty
-                    if std::fs::read_dir(&dest)
-                        .map(|mut d| d.next().is_none())
-                        .unwrap_or(false)
-                    {
-                        let _ = std::fs::remove_dir(&dest);
-                    }
-                });
-            }
-        }
-
         Ok(())
     }
-
     // --- Phase 3: Model Profile, Watchlist & Live Ergonomics Editor ---
 
     pub fn get_model_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
@@ -1832,7 +1797,10 @@ impl ServerManager {
 
         {
             let mut guard = self.inner.lock().unwrap();
-            guard.config.models.insert(model_id.clone(), profile.clone());
+            guard
+                .config
+                .models
+                .insert(model_id.clone(), profile.clone());
             if guard.config.active.model == model_id
                 && !profile.presets.contains_key(&guard.config.active.preset)
             {
@@ -1850,16 +1818,14 @@ impl ServerManager {
         Ok(())
     }
 
-    pub fn update_watchlist(
-        &self,
-        app: &AppHandle,
-        watchlist: Vec<String>,
-    ) -> Result<(), String> {
+    pub fn update_watchlist(&self, app: &AppHandle, watchlist: Vec<String>) -> Result<(), String> {
         let mut cleaned: Vec<String> = Vec::new();
         for item in watchlist {
             let trimmed = item.trim();
             if !trimmed.is_empty()
-                && !cleaned.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed))
+                && !cleaned
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
             {
                 cleaned.push(trimmed.to_string());
             }
@@ -1958,6 +1924,13 @@ impl ServerManager {
             .collect();
 
         let freed = tokio::task::spawn_blocking(move || {
+            let root = models_dir.canonicalize().map_err(|e| e.to_string())?;
+            if shard_paths
+                .iter()
+                .any(|p| !p.canonicalize().is_ok_and(|f| f.starts_with(&root)))
+            {
+                return Ok(0);
+            }
             storage::delete_model_files(&models_dir, &shard_paths)
         })
         .await
@@ -2066,10 +2039,7 @@ fn parse_slots_activity(val: &serde_json::Value) -> (bool, String) {
             is_generating = true;
         }
 
-        let id_task = slot
-            .get("id_task")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(-1);
+        let id_task = slot.get("id_task").and_then(|v| v.as_i64()).unwrap_or(-1);
         let n_decoded = slot
             .get("next_token")
             .and_then(|v| v.as_array())
@@ -2077,10 +2047,7 @@ fn parse_slots_activity(val: &serde_json::Value) -> (bool, String) {
             .and_then(|t| t.get("n_decoded"))
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
-        let n_past = slot
-            .get("n_past")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let n_past = slot.get("n_past").and_then(|v| v.as_i64()).unwrap_or(0);
 
         fp.push_str(&format!("{}:{}:{};", id_task, n_decoded, n_past));
     }
@@ -2102,17 +2069,12 @@ mod tests {
         cfg.network.lan_api_key = "aiai_0123456789abcdef0123456789abcdef".to_string();
 
         let mut model = cfg.models.get("qwen4-heretic-v3").unwrap().clone();
-        model
-            .presets
-            .get_mut("direct")
-            .unwrap()
-            .lora_path = r"models\style.lora.gguf".to_string();
+        model.presets.get_mut("direct").unwrap().lora_path = r"models\style.lora.gguf".to_string();
 
-        let args: Vec<String> =
-            assemble_server_args(&cfg, &model, "direct", true, &paths)
-                .into_iter()
-                .map(|s| s.to_string_lossy().into_owned())
-                .collect();
+        let args: Vec<String> = assemble_server_args(&cfg, &model, "direct", true, &paths)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
 
         // Fallback -c 16384 must override preset -c 32768 (only one -c present)
         let c_indices: Vec<usize> = args
@@ -2150,11 +2112,10 @@ mod tests {
         cfg.network.lan_api_key = "aiai_secret".to_string();
 
         let model = cfg.models.get("qwen4-heretic-v3").unwrap();
-        let args: Vec<String> =
-            assemble_server_args(&cfg, model, "balanced", false, &paths)
-                .into_iter()
-                .map(|s| s.to_string_lossy().into_owned())
-                .collect();
+        let args: Vec<String> = assemble_server_args(&cfg, model, "balanced", false, &paths)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
 
         assert!(!args.iter().any(|a| a == "--api-key"));
         assert!(args.windows(2).any(|w| w == ["-c", "32768"]));
@@ -2188,4 +2149,192 @@ mod tests {
             .iter()
             .any(|a| a.contains("aiai_supersecretkey1234567890abcdef")));
     }
+}
+
+impl ServerManager {
+    pub async fn update_shards(
+        &self,
+        app: &AppHandle,
+        id: &str,
+        apply: bool,
+    ) -> Result<serde_json::Value, String> {
+        let _lock = self.op_lock.lock().await;
+        let profile = self.get_model_profile(id)?;
+        let primary = self.paths.resolve_path(&profile.model_path);
+        let dir = primary.parent().ok_or("Invalid model path")?;
+        let root = self
+            .paths
+            .root
+            .join("models")
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if apply && !dir.canonicalize().is_ok_and(|d| d.starts_with(&root)) {
+            return Err(
+                "Copy linked models into the portable models directory before updating".into(),
+            );
+        }
+        let repo = self.inspect_hf_repo(profile.hf_repo.clone()).await?;
+        let mut matches = repo.quants.into_iter().filter(|q| {
+            q.shards
+                .iter()
+                .any(|f| Some(f.filename.as_ref()) == primary.file_name())
+        });
+        let mut q = matches
+            .next()
+            .ok_or("No matching filenames in repo. Inspect the repo to import a renamed quant.")?;
+        if matches.next().is_some() || q.shard_count != q.expected_shards {
+            return Err("Ambiguous or incomplete remote quant".into());
+        }
+        if let Some(projector) = models::projector(&primary) {
+            let filename = std::path::Path::new(&projector).file_name();
+            let mut companions = repo
+                .mmproj_files
+                .into_iter()
+                .filter(|f| Some(f.filename.as_ref()) == filename);
+            if let Some(companion) = companions.next() {
+                if companions.next().is_some() {
+                    return Err("Ambiguous projector".into());
+                }
+                q.shards.push(companion);
+            }
+        }
+        let mut changed = vec![];
+        let mut size = 0;
+        let opts = self.config_clone().downloads;
+        let mut verified = vec![];
+        for shard in &q.shards {
+            let path = dir.join(&shard.filename);
+            let oid = shard
+                .sha256_oid
+                .as_ref()
+                .filter(|s| s.len() == 64)
+                .ok_or("No trusted SHA-256")?;
+            if path.exists()
+                && !path
+                    .canonicalize()
+                    .is_ok_and(|p| p.parent() == dir.canonicalize().ok().as_deref())
+            {
+                return Err("Unexpected file link".into());
+            }
+            if !path.exists() || !hf_importer::hash(&path).await?.eq_ignore_ascii_case(oid) {
+                size += shard.size;
+                let part = dir.join(format!("{}.update.part", shard.filename));
+                if apply {
+                    let (_keep, rx) = watch::channel(false);
+                    crate::fast_download::fetch(
+                        &shard.download_url,
+                        &part,
+                        oid,
+                        &opts,
+                        rx,
+                        |done, total, speed, n| {
+                            let _ = app.emit(
+                                "model-transfer",
+                                format!(
+                                    "{} · {}% · {speed:.1} MB/s · {n} conn",
+                                    shard.filename,
+                                    done * 100 / total
+                                ),
+                            );
+                        },
+                    )
+                    .await?;
+                    if !hf_importer::hash(&part).await?.eq_ignore_ascii_case(oid) {
+                        return Err(
+                            "Update failed SHA-256 verification. Original model unchanged.".into(),
+                        );
+                    }
+                }
+                changed.push((part, path.clone()));
+            }
+            verified.push((path, oid.clone()));
+        }
+        if !apply || changed.is_empty() {
+            return Ok(serde_json::json!({"count":changed.len(),"bytes":size}));
+        }
+        if self.get_model_profile(id)? != profile {
+            return Err("Profile changed during download".into());
+        }
+        let stop = {
+            let g = self.inner.lock().unwrap();
+            g.config.active.model == id && g.running.is_some()
+        };
+        if stop {
+            self.stop_internal().await;
+            self.inner.lock().unwrap().status = ServerStateKind::Sleeping;
+            self.emit_state(app);
+        }
+        replace_shards(&changed)?;
+        let mut cache = FileHashCache::load(&self.paths.hash_cache_path);
+        for (path, sha256) in verified {
+            let (size, mtime_secs) =
+                updates::file_size_and_mtime(&path).map_err(|e| e.to_string())?;
+            cache.entries.insert(
+                updates::canonical_key(&path),
+                updates::CachedFileHash {
+                    size,
+                    mtime_secs,
+                    sha256,
+                },
+            );
+        }
+        cache
+            .save(&self.paths.hash_cache_path)
+            .map_err(|e| e.to_string())?;
+        self.reload_config(app)?;
+        Ok(serde_json::json!({"count":0,"bytes":0}))
+    }
+}
+// Hold a hard link to each original until every atomic file replacement succeeds.
+fn replace_shards(files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    use std::fs;
+    let mut committed: Vec<(&PathBuf, Option<PathBuf>)> = vec![];
+    for (part, path) in files {
+        let backup = path
+            .exists()
+            .then(|| path.with_extension(format!("rollback-{}", rand::random::<u64>())));
+        let result = (|| {
+            if let Some(b) = &backup {
+                fs::hard_link(path, b)?;
+            }
+            if let Err(e) = fs::rename(part, path) {
+                if let Some(b) = &backup {
+                    let _ = fs::remove_file(b);
+                }
+                return Err(e);
+            }
+            Ok::<_, std::io::Error>(())
+        })();
+        if let Err(e) = result {
+            let mut reason = e.to_string();
+            for (p, b) in committed.into_iter().rev() {
+                if let Err(err) = match b {
+                    Some(old) => fs::rename(old, p),
+                    None => fs::remove_file(p),
+                } {
+                    reason += &format!(" Rollback failed for {}: {err}", p.display());
+                }
+            }
+            return Err(reason);
+        }
+        committed.push((path, backup));
+    }
+    for (_, b) in committed {
+        if let Some(old) = b {
+            fs::remove_file(old).map_err(|e| e.to_string())?
+        }
+    }
+    Ok(())
+}
+#[test]
+fn rollback_shards() {
+    let dir = std::env::temp_dir().join(format!("swap-{}", rand::random::<u64>()));
+    std::fs::create_dir(&dir).unwrap();
+    let p = dir.join("a");
+    let tmp = dir.join("a.update.part");
+    std::fs::write(&p, "old").unwrap();
+    std::fs::write(&tmp, "new").unwrap();
+    assert!(replace_shards(&[(tmp, p.clone()), (dir.join("missing"), dir.join("b"))]).is_err());
+    assert_eq!(std::fs::read_to_string(p).unwrap(), "old");
+    std::fs::remove_dir_all(dir).unwrap();
 }

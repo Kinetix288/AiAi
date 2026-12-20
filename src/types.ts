@@ -14,6 +14,7 @@ export interface CrashInfo {
 }
 
 export interface DiscoveredModel {
+  mmproj:string|null; pinned:boolean; note:string;
   id: string;
   display_name: string;
   model_path: string;
@@ -129,6 +130,7 @@ export interface HfQuantEntry {
 }
 
 export interface HfRepoInspection {
+  mmproj_files:HfShardFile[];
   repo_id: string;
   quants: HfQuantEntry[];
   free_bytes: number;
@@ -156,6 +158,7 @@ export interface PresetProfileConfig {
 }
 
 export interface ModelProfileConfig {
+  pinned:boolean; note:string;
   display_name: string;
   model_path: string;
   alias: string;

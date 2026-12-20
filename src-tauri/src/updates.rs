@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const HASH_BUFFER_SIZE: usize = 4 * 1024 * 1024; // 4 MiB streaming buffer
+const HASH_BUFFER_SIZE: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeUpdateInfo {
@@ -357,6 +357,7 @@ pub async fn run_update_checks(
     server_exe: PathBuf,
     hf_repo: Option<String>,
     local_shards: Vec<PathBuf>,
+    token: String,
     hash_cache_path: PathBuf,
 ) -> UpdateCheckResult {
     let client = reqwest::Client::builder()
@@ -368,9 +369,16 @@ pub async fn run_update_checks(
     let runtime = check_rocm_runtime(&client, server_exe).await;
 
     let model = match hf_repo {
-        Some(repo) if !repo.trim().is_empty() && !local_shards.is_empty() => {
-            Some(check_hf_model(&client, repo.trim(), &local_shards, &hash_cache_path).await)
-        }
+        Some(repo) if !repo.trim().is_empty() && !local_shards.is_empty() => Some(
+            check_hf_model(
+                &client,
+                &token,
+                repo.trim(),
+                &local_shards,
+                &hash_cache_path,
+            )
+            .await,
+        ),
         _ => None,
     };
 
@@ -427,8 +435,8 @@ async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> Ru
         }
     };
 
-    let latest_version = parse_llama_version(&release.tag_name)
-        .or_else(|| Some(release.tag_name.clone()));
+    let latest_version =
+        parse_llama_version(&release.tag_name).or_else(|| Some(release.tag_name.clone()));
     let asset = match_rocm_asset(&release.assets);
 
     let update_available = match (&current_version, &latest_version) {
@@ -450,6 +458,7 @@ async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> Ru
 
 async fn check_hf_model(
     client: &reqwest::Client,
+    token: &str,
     hf_repo: &str,
     local_shards: &[PathBuf],
     hash_cache_path: &Path,
@@ -458,7 +467,10 @@ async fn check_hf_model(
         "https://huggingface.co/api/models/{}/tree/main?recursive=true",
         hf_repo
     );
-    let resp = match client.get(&url).send().await {
+    let resp = match crate::hf_importer::authenticated(client, &url, token)
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return ModelUpdateInfo {

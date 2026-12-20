@@ -421,6 +421,7 @@ pub fn open_web_ui(browser: &BrowserConfig, port: u16) -> Result<(), String> {
     if browser.app_mode {
         if let Some(chromium) = detect_chromium(&browser.chromium_path) {
             Command::new(&chromium)
+                .arg(r"--user-data-dir=E:\AIAI\cache\browser")
                 .arg(format!("--app={}", url))
                 .spawn()
                 .map_err(|e| format!("Failed to launch {}: {}", chromium.display(), e))?;

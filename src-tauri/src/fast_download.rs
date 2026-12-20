@@ -1,0 +1,272 @@
+use crate::config::Downloads;
+use reqwest::{header::*, Client, Url};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    os::windows::fs::FileExt,
+    path::Path,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+struct Progress {
+    source: String,
+    total: u64,
+    offsets: Vec<u64>,
+}
+fn ranges(size: u64, n: usize, enabled: bool) -> Vec<(u64, u64)> {
+    let count = if enabled && size >= 4 * 1024 * 1024 {
+        n.clamp(1, 16)
+    } else {
+        1
+    } as u64;
+    let at = |i: u64| size / count * i + (size % count).min(i);
+    (0..count).map(|i| (at(i), at(i + 1))).collect()
+}
+fn err(e: impl ToString) -> String {
+    e.to_string()
+}
+fn request(client: &Client, url: Url, token: &str) -> reqwest::RequestBuilder {
+    let auth = matches!(url.host_str(), Some("huggingface.co" | "hf.co"));
+    let r = client.get(url).header(ACCEPT_ENCODING, "identity");
+    if auth && !token.trim().is_empty() {
+        r.bearer_auth(token.trim())
+    } else {
+        r
+    }
+}
+fn save(path: &Path, state: &Progress) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_vec(state).map_err(err)?).map_err(err)?;
+    fs::rename(tmp, path).map_err(err)
+}
+fn load(path: &Path, source: &str, total: u64, n: usize) -> Option<Progress> {
+    let p: Progress = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (p.source == source && p.total == total && p.offsets.len() == n).then_some(p)
+}
+
+pub async fn fetch(
+    url: &str,
+    part: &Path,
+    identity: &str,
+    opts: &Downloads,
+    mut cancel: watch::Receiver<bool>,
+    mut report: impl FnMut(u64, u64, f64, usize),
+) -> Result<(), String> {
+    if *cancel.borrow() {
+        return Err("Cancelled".into());
+    }
+    let client = Client::builder()
+        .https_only(true)
+        .http1_only()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(16)
+        .user_agent("AIAI-Launcher")
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(90))
+        .build()
+        .map_err(err)?;
+    let probe = request(&client, Url::parse(url).map_err(err)?, &opts.hf_token)
+        .header(RANGE, "bytes=0-0")
+        .send()
+        .await
+        .map_err(err)?
+        .error_for_status()
+        .map_err(err)?;
+    let edge = probe.url().clone();
+    let partial = probe.status().as_u16() == 206;
+    let size = if partial {
+        probe
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok()?.strip_prefix("bytes 0-0/")?.parse().ok())
+    } else {
+        probe.content_length()
+    }
+    .filter(|v| *v > 0)
+    .ok_or("Missing file length")?;
+    let spans = ranges(
+        size,
+        opts.download_connections,
+        partial
+            && probe
+                .headers()
+                .get(ACCEPT_RANGES)
+                .is_some_and(|v| v == "bytes"),
+    );
+    let segmented = spans.len() > 1;
+    let source = format!(
+        "{url}|{identity}|{}",
+        probe
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+    );
+    drop(probe);
+    let meta = part.with_file_name(format!(
+        "{}.meta.json",
+        part.file_name().unwrap().to_string_lossy()
+    ));
+    for p in [part, &meta, &meta.with_extension("json.tmp")] {
+        if fs::symlink_metadata(p).is_ok_and(|m| !m.is_file()) {
+            return Err("Unexpected download destination".into());
+        }
+    }
+    let old = load(&meta, &source, size, spans.len()).filter(|p| {
+        segmented
+            && fs::metadata(part).is_ok_and(|m| m.len() == size)
+            && p.offsets
+                .iter()
+                .zip(&spans)
+                .all(|(o, (a, b))| o >= a && o <= b)
+    });
+    let offsets: Vec<_> = spans
+        .iter()
+        .enumerate()
+        .map(|(i, (a, _))| AtomicU64::new(old.as_ref().map_or(*a, |p| p.offsets[i])))
+        .collect();
+    let file = Arc::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(old.is_none())
+            .open(part)
+            .map_err(err)?,
+    );
+    file.set_len(size).map_err(err)?;
+    let start = Instant::now();
+    let received = AtomicU64::new(0);
+    let workers=spans.iter().zip(&offsets).map(|(&(_,end),offset)|{
+ let mut req=request(&client,edge.clone(),&opts.hf_token);
+ let mut pos=offset.load(Relaxed);
+ let file=file.clone(); let received=&received;let mut stop=cancel.clone();
+ async move{
+ if pos==end{return Ok::<(),String>(())}
+ if segmented{req=req.header(RANGE,format!("bytes={pos}-{}",end-1));}
+ let mut response=req.send().await.map_err(err)?.error_for_status().map_err(err)?;
+ if segmented && (response.status().as_u16()!=206||response.headers().get(CONTENT_RANGE).and_then(|h|h.to_str().ok())!=Some(format!("bytes {pos}-{}/{size}",end-1).as_str())){return Err("Invalid CDN byte range".into())}
+ let mut block=Vec::with_capacity(524288);
+ loop{
+ if *stop.borrow(){return Err("Cancelled".into())}
+ let chunk=tokio::select!{r=response.chunk()=>r.map_err(err)?,_=stop.changed()=>return Err("Cancelled".into())};
+ if let Some(ref data)=chunk{
+ let bytes=received.fetch_add(data.len() as u64,Relaxed)+data.len() as u64;
+ if opts.download_bandwidth_mbps>0{
+ let wait=Duration::from_secs_f64(bytes as f64/(125000.*opts.download_bandwidth_mbps as f64)).saturating_sub(start.elapsed());
+ if !wait.is_zero(){tokio::select!{_=tokio::time::sleep(wait)=>{},_=stop.changed()=>return Err("Cancelled".into())}}
+ }
+ block.extend_from_slice(data);
+ if block.len()<524288{continue}
+ }
+ let len=block.len() as u64;
+ if len>end-pos{return Err("Oversized response".into())}
+ let f=file.clone();
+ block=tokio::task::spawn_blocking(move||{
+ let mut n=0;
+ while n<block.len(){let written=f.seek_write(&block[n..],pos+n as u64).map_err(err)?;if written==0{return Err("Short write".to_string())}n+=written;}
+ block.clear();Ok(block)
+ }).await.map_err(err)??;
+ pos+=len;offset.store(pos,Relaxed);
+ if chunk.is_none(){break}
+ }
+ if pos!=end{return Err("Incomplete response".into())}Ok(())
+ }});
+    let all = futures_util::future::join_all(workers);
+    tokio::pin!(all);
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    let mut last = (Instant::now(), 0);
+    let mut count = 0;
+    loop {
+        let result = tokio::select! {r=&mut all=>Some(r),_=tick.tick()=>None};
+        let state = Progress {
+            source: source.clone(),
+            total: size,
+            offsets: offsets.iter().map(|v| v.load(Relaxed)).collect(),
+        };
+        let done = state
+            .offsets
+            .iter()
+            .zip(&spans)
+            .map(|(o, (a, _))| o - a)
+            .sum();
+        let active = state
+            .offsets
+            .iter()
+            .zip(&spans)
+            .filter(|(o, (_, b))| *o < b)
+            .count();
+        let bytes = received.load(Relaxed);
+        report(
+            done,
+            size,
+            (bytes - last.1) as f64 / 1048576. / last.0.elapsed().as_secs_f64().max(0.001),
+            active,
+        );
+        last = (Instant::now(), bytes);
+        if count % 5 == 0 || result.is_some() {
+            save(&meta, &state)?
+        }
+        count += 1;
+        if let Some(results) = result {
+            for r in results {
+                r?
+            }
+            if *cancel.borrow_and_update() {
+                return Err("Cancelled".into());
+            }
+            file.sync_all().map_err(err)?;
+            fs::remove_file(meta).map_err(err)?;
+            return Ok(());
+        }
+    }
+}
+#[test]
+fn balanced_ranges_and_fallback() {
+    let n = 4194307;
+    let r = ranges(n, 8, true);
+    assert_eq!(r.len(), 8);
+    assert_eq!(r.last().unwrap().1, n);
+    assert!(r.windows(2).all(|p| p[0].1 == p[1].0));
+    assert_eq!(ranges(n, 8, false), vec![(0, n)]);
+    assert_eq!(ranges(100, 8, true).len(), 1);
+}
+#[test]
+fn resume_metadata() {
+    let file = std::env::temp_dir().join(format!("{}.part.meta.json", rand::random::<u64>()));
+    let state = Progress {
+        source: "a".into(),
+        total: 10,
+        offsets: vec![3, 8],
+    };
+    save(&file, &state).unwrap();
+    assert_eq!(load(&file, "b", 10, 2), None);
+    assert_eq!(load(&file, "a", 10, 2), Some(state));
+    fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn scoped_token() {
+    let client = Client::new();
+    for (host, expected) in [
+        ("huggingface.co", true),
+        ("hf.co", true),
+        ("github.com", false),
+        ("cdn.huggingface.co", false),
+        ("huggingface.co.invalid", false),
+    ] {
+        let r = request(
+            &client,
+            Url::parse(&format!("https://{host}/a")).unwrap(),
+            "test",
+        )
+        .build()
+        .unwrap();
+        assert_eq!(r.headers().contains_key(AUTHORIZATION), expected);
+    }
+}

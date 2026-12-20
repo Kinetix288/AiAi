@@ -9,6 +9,9 @@ use crate::paths::PortablePaths;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiscoveredModel {
+    pub pinned: bool,
+    pub note: String,
+    pub mmproj: Option<String>,
     pub id: String,
     pub display_name: String,
     pub model_path: String,
@@ -86,7 +89,18 @@ pub fn scan_models(
 ) -> Vec<DiscoveredModel> {
     let mut files = Vec::new();
     collect_gguf_files(models_dir, 0, 3, &mut files);
+    for profile in cfg.models.values() {
+        let path = paths.resolve_path(&profile.model_path);
+        if path.is_file()
+            && !files
+                .iter()
+                .any(|f| normalize_path_key(f) == normalize_path_key(&path))
+        {
+            files.extend(siblings(&path));
+        }
+    }
     files.sort();
+    files.dedup();
 
     let shard_re = Regex::new(r"(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$").unwrap();
     let mut shard_groups: BTreeMap<(String, String), ShardGroup> = BTreeMap::new();
@@ -163,6 +177,9 @@ pub fn scan_models(
                 presets.push("default".to_string());
             }
             results.push(DiscoveredModel {
+                pinned: false,
+                note: String::new(),
+                mmproj: None,
                 id: (*cfg_id).clone(),
                 display_name: mc.display_name.clone(),
                 model_path: primary_path.to_string_lossy().into_owned(),
@@ -195,6 +212,9 @@ pub fn scan_models(
             used_ids.insert(id.clone());
 
             results.push(DiscoveredModel {
+                pinned: false,
+                note: String::new(),
+                mmproj: None,
                 id: id.clone(),
                 display_name: group.stem_prefix,
                 model_path: primary_path.to_string_lossy().into_owned(),
@@ -220,6 +240,9 @@ pub fn scan_models(
                 presets.push("default".to_string());
             }
             results.push(DiscoveredModel {
+                pinned: false,
+                note: String::new(),
+                mmproj: None,
                 id: (*cfg_id).clone(),
                 display_name: mc.display_name.clone(),
                 model_path: file.to_string_lossy().into_owned(),
@@ -251,6 +274,9 @@ pub fn scan_models(
             used_ids.insert(id.clone());
 
             results.push(DiscoveredModel {
+                pinned: false,
+                note: String::new(),
+                mmproj: None,
                 id: id.clone(),
                 display_name: stem,
                 model_path: file.to_string_lossy().into_owned(),
@@ -276,6 +302,9 @@ pub fn scan_models(
                 presets.push("default".to_string());
             }
             results.push(DiscoveredModel {
+                pinned: false,
+                note: String::new(),
+                mmproj: None,
                 id: cfg_id.clone(),
                 display_name: mc.display_name.clone(),
                 model_path: resolved.to_string_lossy().into_owned(),
@@ -296,10 +325,22 @@ pub fn scan_models(
     }
 
     // Configured models first, then alphabetical by display_name
+    for model in &mut results {
+        model.mmproj = projector(Path::new(&model.model_path));
+        if let Some(profile) = cfg.models.get(&model.id) {
+            model.pinned = profile.pinned;
+            model.note = profile.note.clone();
+        }
+    }
     results.sort_by(|a, b| {
-        b.is_configured
-            .cmp(&a.is_configured)
-            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.is_configured.cmp(&a.is_configured))
+            .then_with(|| {
+                a.display_name
+                    .to_lowercase()
+                    .cmp(&b.display_name.to_lowercase())
+            })
     });
 
     results
@@ -327,6 +368,8 @@ pub fn resolve_model_config(
     );
 
     Some(ModelConfig {
+        pinned: false,
+        note: String::new(),
         display_name: dm.display_name.clone(),
         model_path: dm.model_path.clone(),
         alias: dm.alias.clone(),
@@ -389,13 +432,18 @@ mod tests {
         let cfg = AppConfig::default_for_root(&root);
         let discovered = scan_models(&models_dir, &cfg, &paths);
 
-        assert_eq!(discovered.len(), 2, "mmproj must be skipped and shards grouped");
+        assert_eq!(
+            discovered.len(),
+            2,
+            "mmproj must be skipped and shards grouped"
+        );
 
         let qwen = discovered
             .iter()
             .find(|m| m.id == "qwen4-heretic-v3")
             .expect("configured model must merge by path");
         assert!(qwen.is_configured);
+        assert_eq!(qwen.mmproj.as_deref(), mmproj.to_str());
         assert_eq!(qwen.shard_count, 2);
         assert_eq!(qwen.expected_shards, 2);
         assert_eq!(qwen.total_bytes, 3072);
@@ -407,6 +455,11 @@ mod tests {
             .expect("unconfigured model must be discovered");
         assert_eq!(extra.total_bytes, 4096);
         assert_eq!(extra.shard_count, 1);
+        let mut profile = resolve_model_config(&cfg, &discovered, &extra.id).unwrap();
+        profile.pinned = true;
+        let mut cfg = cfg;
+        cfg.models.insert(extra.id.clone(), profile);
+        assert_eq!(scan_models(&models_dir, &cfg, &paths)[0].id, extra.id);
 
         let resolved = resolve_model_config(&cfg, &discovered, &extra.id)
             .expect("unconfigured model should get default ROCm args");
@@ -415,4 +468,30 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+pub fn projector(path: &Path) -> Option<String> {
+    let mut files = std::fs::read_dir(path.parent()?)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            name.starts_with("mmproj") && name.ends_with(".gguf") && e.path().is_file()
+        })
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    files.sort();
+    files.into_iter().next()
+}
+pub fn siblings(path: &Path) -> Vec<PathBuf> {
+    let re = Regex::new(r"(?i)^(.+)-\d{5}-of-(\d{5})(\.gguf)$").unwrap();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(c) = re.captures(&name) {
+        let n = c[2].parse::<usize>().unwrap_or_default();
+        return (1..=n)
+            .map(|i| path.with_file_name(format!("{}-{i:05}-of-{n:05}{}", &c[1], &c[3])))
+            .filter(|p| p.is_file())
+            .collect();
+    }
+    vec![path.to_owned()]
 }

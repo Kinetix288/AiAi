@@ -8,7 +8,23 @@ use aiai_launcher_lib::single_instance::{
 use aiai_launcher_lib::win32_process;
 
 fn main() {
-    let paths = PortablePaths::resolve();
+    let paths = PortablePaths::from_root(std::path::PathBuf::from(r"E:\AIAI"));
+    let temp = paths.root.join("cache/tmp");
+    if paths.check_write(&temp).is_err()
+        || paths.check_write(&paths.webview_data_dir).is_err()
+        || std::fs::create_dir_all(&temp).is_err()
+    {
+        return;
+    }
+    for key in [
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "AMD_COMGR_CACHE_DIR",
+        "HIP_CACHE_PATH",
+    ] {
+        std::env::set_var(key, &temp);
+    }
 
     // Strict portability: redirect WebView2 user data to E:\AIAI\cache\webview2 BEFORE Tauri init
     let _ = std::fs::create_dir_all(&paths.webview_data_dir);
@@ -31,6 +47,9 @@ fn main() {
         Err(_) => AppConfig::default_for_root(&paths.root),
     };
 
+    if paths.validate(&config).is_err() {
+        return;
+    }
     let logs_dir = paths.resolve_path(&config.general.logs_dir);
     let cache_dir = paths.resolve_path(&config.general.cache_dir);
     let _ = paths.ensure_dirs(&logs_dir, &cache_dir);
