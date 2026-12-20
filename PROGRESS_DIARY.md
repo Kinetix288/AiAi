@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Slice 8 checkpoint. Windows Slice 4 passed 37 tests. Slice 7 passed TypeScript, Vite and all 15 Edge layout cases. Final verification in progress.
+All 42 Windows Rust tests passed. TypeScript, Vite and Edge smoke checks passed on 69e347a. Rechecking with updated actions.
 
 ## Completed Slices
 
@@ -16,6 +16,7 @@ Slice 8 checkpoint. Windows Slice 4 passed 37 tests. Slice 7 passed TypeScript, 
 - 2026-12-20 03:35 CET — Slice 6 — Sequential model download queue. Files: queue.rs server.rs lib.rs src/App.tsx src/types.ts ImportModelTab.tsx, PROGRESS_DIARY.md.
 - 2026-12-20 03:38 CET — Slice 7 — Dashboard shortcuts, modal escape and responsive spacing. Files: src/App.tsx src/index.css ModelProfileModal.tsx CommandPalette.tsx StorageTab.tsx LogsTab.tsx tests/dashboard.cjs .github/workflows/phase6.yml, PROGRESS_DIARY.md.
 - 2026-12-20 03:40 CET — Slice 8 — Windows release verification and portable installer. Files: benchmark.rs server.rs diagnostics.rs .github/workflows/phase6.yml scripts/Deploy-Phase6.ps1, PROGRESS_DIARY.md.
+- 2026-12-20 03:52 CET — Slice 8 verification — pinned Node 24 checkout and artifact actions in .github/workflows/phase6.yml. Updated PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -32,11 +33,12 @@ Slice 8 checkpoint. Windows Slice 4 passed 37 tests. Slice 7 passed TypeScript, 
 - One Rust worker owns the session queue across dashboard closure. Pending items are in memory. Partial payloads keep Phase 5 disk resume semantics. A failed job does not block the rest.
 - CI uses isolated Playwright Core with Edge against built assets and mocked Tauri, no app dependency. Test 1040x700 at 100%, 110% and 125%.
 - Tests were added alongside each slice. Final Windows jobs build and verify in parallel. Package deploy script checks SHA-256 before copying, after staging and after atomic replacement, preserving the previous executable in portable cache.
+- The only verification warning came from GitHub Actions. The two action revisions use node24. No launcher dependencies changed.
 
 ## Known Issues / Broken State
 
-This workspace cannot access the user's Windows drive. The GitHub artifact is not a local installation.
+GitHub warning on 69e347a: Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. Local deployment is inaccessible from the cloud.
 
 ## Next Exact Step
 
-Review both Windows jobs and logs, record test totals and release hash, then verify installed SHA-256 on the target Windows PC.
+Confirm that the updated Windows release and verification jobs have no warnings, then record the artifact hash.
