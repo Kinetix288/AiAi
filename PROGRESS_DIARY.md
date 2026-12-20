@@ -2,14 +2,14 @@
 
 ## Current State & Resume Pointer
 
-- **Active branch**: `feat/gguf-parser-hardening` (Phase B, branched from `main` after Phase A merge)
-- **Working tree**: Starting Phase B (`E:\AIAI\aiai-launcher.exe` SHA-256 verified unchanged: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`)
-- **Current phase & exact next unchecked step**: Phase A (`chore/bump-v0.2.0`) verified & merging → Start **Phase B (`feat/gguf-parser-hardening`)**: stress-test `gguf.rs` and `vram_fit.rs` against corrupt/truncated headers, unsupported versions, absurd tensor/metadata counts (OOM/overflow guards), non-standard architectures/missing keys (zero NaN/panic), sharded filenames (`-00001-of-00003.gguf`), and 64k–128k contexts.
+- **Active branch**: `feat/migration-hardening` (Phase C, branched from `main` after Phase B merge)
+- **Working tree**: Starting Phase C (`E:\AIAI\aiai-launcher.exe` SHA-256 verified unchanged: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`)
+- **Current phase & exact next unchecked step**: Phase B (`feat/gguf-parser-hardening`) verified & merging → Start **Phase C (`feat/migration-hardening`)**: audit `migration.rs` for trailing slashes, spaces/Unicode paths, stale `.migrate.part` files, read-only destination files, and interrupted mid-copy recovery; add isolated tests under `E:\Temp\aiai-loop-test\`.
 - **Last passing verification**:
   - `npx.cmd tsc --noEmit`: 0 errors
   - `npm.cmd run build`: 0 warnings
-  - `cargo test --manifest-path src-tauri\Cargo.toml`: **76 passed, 0 failed, 0 ignored, 0 warnings**
-- **Active blockers**: None.
+  - `cargo test --manifest-path src-tauri\Cargo.toml`: **79 passed, 0 failed, 0 ignored, 0 warnings**
+- **Active blockers**: None (pushing `origin/main` cleanly at Phase F or when `github.com:443` responds).
 
 ## Current Status
 
@@ -67,6 +67,7 @@
 - 2026-12-20 23:19 CET — v0.2.0 Phase 5 (`chore/release-workflow`): Added `.github/workflows/ci.yml` (PR/main verification) and `.github/workflows/release.yml` (`v*` tag + `workflow_dispatch` dry-run NSIS bundling, `SHA256.txt`, draft GitHub Release), documented CI/Release flow in `README.md`, validated workflow YAML.
 - 2026-12-20 23:22 CET — v0.2.0 Phase 6 (Full Integration Sweep): Audited all new paths (zero hardcoded `E:\AIAI` in runtime code, 0 warnings), verified `tsc`, `build`, `cargo test` (**76 passed, 0 failed, 0 warnings**), and built final NSIS installer (`2,870,058` bytes, SHA-256 `50661FAB22C296880FFC5A5BE35EBF054C1BE11E46F5C1488ACE8A59F98A964D`). `E:\AIAI` untouched.
 - 2026-12-20 23:33 CET — Phase A (`chore/bump-v0.2.0`): Aligned version `0.1.0 → 0.2.0` across `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`, dynamic `env!("CARGO_PKG_VERSION")` User-Agent in `hf_importer.rs`/`updates.rs`, and `README.md`; added `0.2.0` semver assertions in `updates.rs`. `tsc`, `build`, `cargo test` (**76 passed, 0 failed, 0 warnings**). Live `E:\AIAI\aiai-launcher.exe` SHA-256 unchanged.
+- 2026-12-20 23:35 CET — Phase B (`feat/gguf-parser-hardening`): Added `MAX_TENSOR_COUNT`, `MAX_ARRAY_LEN`, skipped-string header bound, and `resolve_primary_shard_path` in `gguf.rs`; added 3 hardening tests covering unsupported versions, absurd OOM counts, split-shard resolution, non-standard architectures (zero NaN/panic), and 64k–128k contexts. `tsc`, `build`, `cargo test` (**79 passed**, +3 tests, 0 warnings). Live `E:\AIAI\aiai-launcher.exe` SHA-256 unchanged.
 
 ## Decisions & Gotchas
 

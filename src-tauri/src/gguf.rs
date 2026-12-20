@@ -6,7 +6,9 @@ use std::path::Path;
 /// Maximum metadata prefix bytes to read from a GGUF file (16 MiB).
 /// Keeps header inspection instantaneous even on multi-GB sharded models.
 const MAX_HEADER_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TENSOR_COUNT: u64 = 1_000_000;
 const MAX_KV_ENTRIES: u64 = 16_384;
+const MAX_ARRAY_LEN: u64 = 2_000_000;
 const MAX_STRING_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -154,6 +156,12 @@ fn read_or_skip_value<R: Read>(
                 Ok(Some(SimpleVal::Str(read_gguf_string(r)?)))
             } else {
                 let len = read_u64(r)?;
+                if len > MAX_HEADER_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "GGUF skipped string exceeds header bound",
+                    ));
+                }
                 skip_exact(r, len)?;
                 Ok(None)
             }
@@ -161,6 +169,12 @@ fn read_or_skip_value<R: Read>(
         9 => {
             let elem_type = read_u32(r)?;
             let count = read_u64(r)?;
+            if count > MAX_ARRAY_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "GGUF array length exceeds safety limit",
+                ));
+            }
             // Per-layer arrays (e.g. attention.head_count_kv on hybrid models): take max if uint32/int32
             if capture && matches!(elem_type, 4 | 5) && count > 0 && count <= 512 {
                 let mut max_v: u32 = 0;
@@ -222,8 +236,14 @@ pub fn parse_gguf_reader<R: Read>(reader: R) -> Result<GgufMetadata, String> {
         return Err(format!("Unsupported GGUF version {}", version));
     }
 
-    let _tensor_count =
+    let tensor_count =
         read_u64(&mut r).map_err(|e| format!("Failed reading GGUF tensor count: {}", e))?;
+    if tensor_count > MAX_TENSOR_COUNT {
+        return Err(format!(
+            "GGUF tensor count {} exceeds safety limit",
+            tensor_count
+        ));
+    }
     let kv_count =
         read_u64(&mut r).map_err(|e| format!("Failed reading GGUF KV count: {}", e))?;
     if kv_count > MAX_KV_ENTRIES {
@@ -284,9 +304,38 @@ pub fn parse_gguf_reader<R: Read>(reader: R) -> Result<GgufMetadata, String> {
     })
 }
 
-/// Opens a GGUF file (typically the primary shard) and parses its metadata header.
+/// If `path` is a non-first split shard (e.g. `model-00002-of-00003.gguf`),
+/// resolves the sibling first shard (`model-00001-of-00003.gguf`) so header
+/// metadata is always read from shard 1.
+pub fn resolve_primary_shard_path(path: &Path) -> std::path::PathBuf {
+    let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+        return path.to_path_buf();
+    };
+    let lower = fname.to_ascii_lowercase();
+    if let Some(of_pos) = lower.rfind("-of-") {
+        if of_pos >= 6 && fname.as_bytes().get(of_pos - 6) == Some(&b'-') {
+            let idx_slice = &fname[of_pos - 5..of_pos];
+            if idx_slice.bytes().all(|b| b.is_ascii_digit()) && idx_slice != "00001" {
+                let candidate_name = format!(
+                    "{}00001{}",
+                    &fname[..of_pos - 5],
+                    &fname[of_pos..]
+                );
+                let candidate = path.with_file_name(candidate_name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Opens a GGUF file (resolving shard 1 for split models) and parses its metadata header.
 pub fn parse_gguf_file(path: &Path) -> Result<GgufMetadata, String> {
-    let f = File::open(path).map_err(|e| format!("Failed to open {}: {}", path.display(), e))?;
+    let primary = resolve_primary_shard_path(path);
+    let f =
+        File::open(&primary).map_err(|e| format!("Failed to open {}: {}", primary.display(), e))?;
     parse_gguf_reader(BufReader::new(f))
 }
 
@@ -418,5 +467,70 @@ mod tests {
         assert_eq!(meta.architecture.as_deref(), Some("gemma2"));
         assert_eq!(meta.head_count_kv, Some(8));
         assert_eq!(meta.kv_head_dims(), Some((42, 8, 224, 224)));
+    }
+
+    #[test]
+    fn rejects_unsupported_versions_and_absurd_counts_without_oom() {
+        // Unsupported versions: 0, 1, 4
+        for bad_ver in [0u32, 1, 4, u32::MAX] {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(b"GGUF");
+            buf.extend_from_slice(&bad_ver.to_le_bytes());
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            buf.extend_from_slice(&0u64.to_le_bytes());
+            assert!(parse_gguf_reader(&buf[..]).is_err());
+        }
+
+        // Absurd tensor count
+        let mut bad_tensors = Vec::new();
+        bad_tensors.extend_from_slice(b"GGUF");
+        bad_tensors.extend_from_slice(&3u32.to_le_bytes());
+        bad_tensors.extend_from_slice(&u64::MAX.to_le_bytes());
+        bad_tensors.extend_from_slice(&0u64.to_le_bytes());
+        assert!(parse_gguf_reader(&bad_tensors[..]).is_err());
+
+        // Absurd KV count
+        let mut bad_kv = Vec::new();
+        bad_kv.extend_from_slice(b"GGUF");
+        bad_kv.extend_from_slice(&3u32.to_le_bytes());
+        bad_kv.extend_from_slice(&0u64.to_le_bytes());
+        bad_kv.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(parse_gguf_reader(&bad_kv[..]).is_err());
+
+        // Absurd array length in metadata stops cleanly without OOM or panic
+        let mut bad_arr = Vec::new();
+        bad_arr.extend_from_slice(b"GGUF");
+        bad_arr.extend_from_slice(&3u32.to_le_bytes());
+        bad_arr.extend_from_slice(&0u64.to_le_bytes());
+        bad_arr.extend_from_slice(&1u64.to_le_bytes());
+        push_str(&mut bad_arr, "tokenizer.ggml.tokens");
+        bad_arr.extend_from_slice(&9u32.to_le_bytes());
+        bad_arr.extend_from_slice(&8u32.to_le_bytes());
+        bad_arr.extend_from_slice(&u64::MAX.to_le_bytes());
+        let meta = parse_gguf_reader(&bad_arr[..]).unwrap();
+        assert_eq!(meta.kv_head_dims(), None);
+    }
+
+    #[test]
+    fn resolves_primary_shard_for_split_gguf_filenames() {
+        let dir = std::env::temp_dir().join(format!("aiai_gguf_shard_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shard1 = dir.join("model-00001-of-00003.gguf");
+        let shard2 = dir.join("model-00002-of-00003.gguf");
+        let data = build_gguf(&[
+            ("general.architecture", Err("llama")),
+            ("llama.block_count", Ok(32)),
+            ("llama.attention.head_count", Ok(32)),
+            ("llama.attention.head_count_kv", Ok(8)),
+            ("llama.embedding_length", Ok(4096)),
+        ]);
+        std::fs::write(&shard1, &data).unwrap();
+        std::fs::write(&shard2, b"not-a-header").unwrap();
+
+        assert_eq!(resolve_primary_shard_path(&shard2), shard1);
+        let parsed = parse_gguf_file(&shard2).unwrap();
+        assert_eq!(parsed.block_count, Some(32));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
