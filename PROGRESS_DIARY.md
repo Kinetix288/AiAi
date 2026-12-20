@@ -2,14 +2,16 @@
 
 ## Current Status
 
-**VRAM & Context-Fit Guardrail complete on branch `feat/vram-context-guardrail`** (branched from pushed `feat/proportional-window-scaling`). `main` and `phase6/preflight` remain untouched.
+**Deployed & merged to `main` (`d172f73`).** `feat/vram-context-guardrail` (including Phase 6, all 11 audit fixes, Proportional Window Scaling, and VRAM & Context-Fit Guardrail) is live at `E:\AIAI\aiai-launcher.exe`.
 
+- Deployment timestamp: `2026-12-20 22:50 CET`
+- Backup path: `E:\AIAI\aiai-launcher.exe.20261220-225031.bak`
+- Live SHA-256: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` (matches release build)
+- Smoke launch check: `PID 13208` stayed alive past 6 seconds without crashing
 - `npx.cmd tsc --noEmit`: passed (0 errors)
 - `npm.cmd run build`: passed (0 warnings)
-- `cargo test --manifest-path src-tauri\Cargo.toml`: **62 passed, 0 failed, 0 ignored, 0 warnings**
+- `cargo test --manifest-path src-tauri\Cargo.toml`: **63 passed, 0 failed, 0 ignored, 0 warnings** (includes `mmproj` vision & partial `-ngl` scaling edge cases)
 - `npx.cmd tauri build --no-bundle`: **built cleanly with 0 warnings**
-- Release executable: `E:\Antigravity\aiai-launcher\src-tauri\target\release\aiai-launcher.exe`
-- Release SHA-256: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`
 
 Previous baseline: Proportional Window Scaling complete on `feat/proportional-window-scaling` (SHA-256 `BB4FF0EB0B04E62A3161B29F27B2C295E3B335E15CED2CFEA2EDB6E3C770201E`).
 
@@ -46,6 +48,7 @@ Previous baseline: Proportional Window Scaling complete on `feat/proportional-wi
 - 2026-12-20 19:39 CET — Audit Low #10 & #11 fixed on fix/phase6-audit (`e2422b4`). Files: win32_process.rs hf_importer.rs server.rs, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (55 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 - 2026-12-20 21:14 CET — Proportional Window Scaling implemented on `feat/proportional-window-scaling`. Files: window.rs lib.rs src/components/Preferences.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (58 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 - 2026-12-20 22:27 CET — VRAM & Context-Fit Guardrail implemented on `feat/vram-context-guardrail`. Files: vram_fit.rs lib.rs src/types.ts src/components/VramFitBar.tsx src/components/ModelProfileModal.tsx src/App.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (62 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
+- 2026-12-20 22:50 CET — Deployed `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` to `E:\AIAI\aiai-launcher.exe` (backup: `E:\AIAI\aiai-launcher.exe.20261220-225031.bak`, alive PID 13208). Added `mmproj`/partial `-ngl` test (`de8c11f`, 63/63 passing). Merged into `main` (`d172f73`).
 
 ## Decisions & Gotchas
 
@@ -83,4 +86,4 @@ The cloud runner cannot reach the user's Windows E: drive. Installed binary hash
 
 ## Next Exact Step
 
-Review `feat/vram-context-guardrail`, quit any running launcher from the tray, back up `E:\AIAI\aiai-launcher.exe`, deploy `E:\Antigravity\aiai-launcher\src-tauri\target\release\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`), and verify VRAM fit bar, Fit Context to VRAM, and overflow banner behavior alongside the native Windows checks in `AUDIT_NOTES.md`.
+Visually verify the live app (`E:\AIAI\aiai-launcher.exe`): VRAM fit bar on `CONSOLE` and `MODELS -> Edit Profile`, 1-click **Fit Context to VRAM**, overflow banner, and proportional UI scaling (`100%`/`110%`/`125%`). Complete remaining native hardware checks in `AUDIT_NOTES.md` (0 MB idle WebView2 RAM after tray close, C: filesystem trace, real ROCm inference, and live downloads).
