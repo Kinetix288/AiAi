@@ -47,10 +47,23 @@ export interface ModelUpdateInfo {
   error: string | null;
 }
 
+export interface LauncherUpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+  asset_sha256: string | null;
+  release_url: string | null;
+  error: string | null;
+}
+
 export interface UpdateCheckResult {
   checked_at: string;
   runtime: RuntimeUpdateInfo;
   model: ModelUpdateInfo | null;
+  launcher?: LauncherUpdateInfo | null;
 }
 
 export interface BenchmarkResult {

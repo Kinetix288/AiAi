@@ -37,10 +37,25 @@ pub struct ModelUpdateInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LauncherUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub asset_sha256: Option<String>,
+    pub release_url: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
     pub checked_at: String,
     pub runtime: RuntimeUpdateInfo,
     pub model: Option<ModelUpdateInfo>,
+    #[serde(default)]
+    pub launcher: Option<LauncherUpdateInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,7 +104,56 @@ pub struct GhAsset {
     pub name: String,
     pub browser_download_url: String,
     #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
     pub digest: Option<String>,
+}
+
+/// Parses a strict `MAJOR.MINOR.PATCH` semver tag (with optional leading `v` and `-prerelease`).
+/// Returns `(major, minor, patch, is_prerelease)`.
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = stripped.split('+').next()?;
+    let (core, is_pre) = match without_build.split_once('-') {
+        Some((c, pre)) if !pre.is_empty() => (c, true),
+        Some(_) => return None,
+        None => (without_build, false),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, is_pre))
+}
+
+/// Returns `true` strictly when `latest` is a newer semver than `current`.
+/// Stable releases are newer than prereleases of the same version; prereleases
+/// never trigger an update over an equal or newer stable version.
+pub fn is_newer_semver(current: &str, latest: &str) -> bool {
+    let (Some((cmaj, cmin, cpat, cpre)), Some((lmaj, lmin, lpat, lpre))) =
+        (parse_semver(current), parse_semver(latest))
+    else {
+        return false;
+    };
+    if (lmaj, lmin, lpat) != (cmaj, cmin, cpat) {
+        return (lmaj, lmin, lpat) > (cmaj, cmin, cpat) && !lpre;
+    }
+    cpre && !lpre
+}
+
+/// Matches the Windows x64 NSIS setup `.exe` asset in an `AiAi` launcher release.
+pub fn match_launcher_installer_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
+    assets.iter().find(|a| {
+        let lower = a.name.to_ascii_lowercase();
+        lower.ends_with(".exe") && lower.contains("setup") && lower.contains("x64")
+    })
 }
 
 /// Parses a trusted SHA-256 digest string (e.g. `"sha256:<64 hex>"` or bare `<64 hex>`).
@@ -389,6 +453,7 @@ pub async fn run_update_checks(
         .unwrap_or_default();
 
     let runtime = check_rocm_runtime(&client, server_exe).await;
+    let launcher = check_launcher_update(&client).await;
 
     let model = match hf_repo {
         Some(repo) if !repo.trim().is_empty() && !local_shards.is_empty() => Some(
@@ -408,6 +473,64 @@ pub async fn run_update_checks(
         checked_at: Local::now().format("%H:%M:%S").to_string(),
         runtime,
         model,
+        launcher: Some(launcher),
+    }
+}
+
+async fn check_launcher_update(client: &reqwest::Client) -> LauncherUpdateInfo {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let make_err = |msg: String| LauncherUpdateInfo {
+        current_version: current_version.clone(),
+        latest_version: None,
+        update_available: false,
+        asset_name: None,
+        asset_url: None,
+        asset_size: None,
+        asset_sha256: None,
+        release_url: None,
+        error: Some(msg),
+    };
+
+    let url = "https://api.github.com/repos/Kinetix288/AiAi/releases/latest";
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(_) => return make_err("Offline or GitHub unreachable".into()),
+    };
+
+    let status = resp.status();
+    if status.as_u16() == 403 || status.as_u16() == 429 {
+        return make_err(format!("GitHub API rate-limited (HTTP {})", status.as_u16()));
+    }
+    if !status.is_success() {
+        return make_err(format!("GitHub API returned HTTP {}", status.as_u16()));
+    }
+
+    let release: GhRelease = match resp.json().await {
+        Ok(r) => r,
+        Err(_) => return make_err("Failed to parse launcher release metadata".into()),
+    };
+
+    let latest_clean = release
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let update_available = is_newer_semver(&current_version, &release.tag_name);
+    let asset = match_launcher_installer_asset(&release.assets);
+    let asset_sha256 = asset
+        .and_then(|a| a.digest.as_deref())
+        .and_then(parse_sha256_digest);
+
+    LauncherUpdateInfo {
+        current_version,
+        latest_version: Some(latest_clean),
+        update_available,
+        asset_name: asset.map(|a| a.name.clone()),
+        asset_url: asset.map(|a| a.browser_download_url.clone()),
+        asset_size: asset.and_then(|a| a.size),
+        asset_sha256,
+        release_url: Some(release.html_url),
+        error: None,
     }
 }
 
@@ -570,11 +693,13 @@ mod tests {
             GhAsset {
                 name: "llama-b1420-bin-linux-rocm-gfx110X.tar.gz".into(),
                 browser_download_url: "https://example.com/linux.tar.gz".into(),
+                size: None,
                 digest: None,
             },
             GhAsset {
                 name: "llama-b1420-bin-win-hip-radeon-gfx110X.zip".into(),
                 browser_download_url: "https://example.com/win.zip".into(),
+                size: Some(1234),
                 digest: Some(
                     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                         .into(),
@@ -643,5 +768,39 @@ mod tests {
         assert!(!res3.update_available);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn semver_comparison_handles_newer_equal_older_prerelease_and_malformed() {
+        assert!(is_newer_semver("0.1.0", "v0.2.0"));
+        assert!(is_newer_semver("0.1.0", "0.1.1"));
+        assert!(is_newer_semver("0.1.0-rc.1", "v0.1.0"));
+        assert!(!is_newer_semver("0.1.0", "v0.1.0"));
+        assert!(!is_newer_semver("0.2.0", "v0.1.9"));
+        assert!(!is_newer_semver("0.1.0", "v0.2.0-beta.1"));
+        assert!(!is_newer_semver("0.1.0", "not-a-semver"));
+        assert!(!is_newer_semver("0.1.0", "v1.2"));
+    }
+
+    #[test]
+    fn matches_launcher_nsis_installer_asset_and_handles_missing_digest() {
+        let assets = vec![
+            GhAsset {
+                name: "SHA256.txt".into(),
+                browser_download_url: "https://example.com/SHA256.txt".into(),
+                size: Some(128),
+                digest: None,
+            },
+            GhAsset {
+                name: "AIAI.Launcher_0.2.0_x64-setup.exe".into(),
+                browser_download_url: "https://example.com/setup.exe".into(),
+                size: Some(2_850_000),
+                digest: None,
+            },
+        ];
+        let matched = match_launcher_installer_asset(&assets).expect("should match x64 NSIS setup");
+        assert_eq!(matched.name, "AIAI.Launcher_0.2.0_x64-setup.exe");
+        assert_eq!(matched.size, Some(2_850_000));
+        assert_eq!(matched.digest.as_deref().and_then(parse_sha256_digest), None);
     }
 }
