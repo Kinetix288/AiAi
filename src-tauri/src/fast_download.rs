@@ -45,6 +45,24 @@ fn save(path: &Path, state: &Progress) -> Result<(), String> {
     fs::write(&tmp, serde_json::to_vec(state).map_err(err)?).map_err(err)?;
     fs::rename(tmp, path).map_err(err)
 }
+pub(crate) fn meta_path_for(part: &Path) -> std::path::PathBuf {
+    part.with_file_name(format!(
+        "{}.meta.json",
+        part.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+pub(crate) fn remove_staging_files(part: &Path) {
+    let meta = meta_path_for(part);
+    for p in [part, meta.as_path(), meta.with_extension("json.tmp").as_path()] {
+        let _ = fs::remove_file(p);
+    }
+}
+
+fn can_resume(segmented: bool, identity: &str, etag: &str) -> bool {
+    segmented && (!identity.trim().is_empty() || !etag.trim().is_empty())
+}
+
 fn load(path: &Path, source: &str, total: u64, n: usize) -> Option<Progress> {
     let p: Progress = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     (p.source == source && p.total == total && p.offsets.len() == n).then_some(p)
@@ -100,32 +118,34 @@ pub async fn fetch(
                 .is_some_and(|v| v == "bytes"),
     );
     let segmented = spans.len() > 1;
-    let source = format!(
-        "{url}|{identity}|{}",
-        probe
-            .headers()
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-    );
+    let etag = probe
+        .headers()
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let has_validator = can_resume(segmented, identity, &etag);
+    let source = format!("{url}|{}|{etag}", identity.trim());
     drop(probe);
-    let meta = part.with_file_name(format!(
-        "{}.meta.json",
-        part.file_name().unwrap().to_string_lossy()
-    ));
+    let meta = meta_path_for(part);
     for p in [part, &meta, &meta.with_extension("json.tmp")] {
         if fs::symlink_metadata(p).is_ok_and(|m| !m.is_file()) {
             return Err("Unexpected download destination".into());
         }
     }
     let old = load(&meta, &source, size, spans.len()).filter(|p| {
-        segmented
+        has_validator
             && fs::metadata(part).is_ok_and(|m| m.len() == size)
             && p.offsets
                 .iter()
                 .zip(&spans)
                 .all(|(o, (a, b))| o >= a && o <= b)
     });
+    if old.is_none() {
+        let _ = fs::remove_file(&meta);
+        let _ = fs::remove_file(meta.with_extension("json.tmp"));
+    }
     let offsets: Vec<_> = spans
         .iter()
         .enumerate()
@@ -210,6 +230,11 @@ pub async fn fetch(
         );
         last = (Instant::now(), bytes);
         if count % 5 == 0 || result.is_some() {
+            let f_sync = file.clone();
+            tokio::task::spawn_blocking(move || f_sync.sync_data())
+                .await
+                .map_err(err)?
+                .map_err(err)?;
             save(&meta, &state)?
         }
         count += 1;
@@ -248,6 +273,15 @@ fn resume_metadata() {
     assert_eq!(load(&file, "b", 10, 2), None);
     assert_eq!(load(&file, "a", 10, 2), Some(state));
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn resume_requires_validator() {
+    assert!(!can_resume(true, "", ""));
+    assert!(!can_resume(true, "   ", "  "));
+    assert!(can_resume(true, "abcdef", ""));
+    assert!(can_resume(true, "", "\"etag-v1\""));
+    assert!(!can_resume(false, "abcdef", "\"etag-v1\""));
 }
 
 #[test]

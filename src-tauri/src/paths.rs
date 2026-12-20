@@ -88,6 +88,33 @@ impl PortablePaths {
 }
 
 impl PortablePaths {
+    pub const RUNTIME_DIR_NAME: &'static str = "llama-cpp-rocm";
+
+    /// Returns true if `path` exists and is a symlink or Windows reparse point (e.g. junction).
+    pub fn is_link_or_reparse(path: &Path) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Normalize a path for case-insensitive Windows comparison, stripping `\\?\` prefix.
+    pub fn normalized_key(path: &Path) -> String {
+        let s = path.to_string_lossy();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
+    }
+
     pub fn check_write(&self, path: &Path) -> Result<(), String> {
         let root = self.root.canonicalize().map_err(|e| e.to_string())?;
         if !path.starts_with(&self.root)
@@ -110,6 +137,31 @@ impl PortablePaths {
         }
         Ok(())
     }
+
+    /// Validates that `cfg.general.server_exe` lives directly inside the dedicated
+    /// portable runtime folder (`<root>\llama-cpp-rocm`), with no links/junctions
+    /// and no overlap with `root`, `models_dir`, `logs_dir`, or `cache_dir`.
+    pub fn validate_runtime_dir(&self, cfg: &crate::config::AppConfig) -> Result<PathBuf, String> {
+        let server_exe = self.resolve_path(&cfg.general.server_exe);
+        let install_dir = server_exe
+            .parent()
+            .map(|p| p.to_path_buf())
+            .ok_or_else(|| "Invalid server_exe path".to_string())?;
+        let models_dir = self.resolve_path(&cfg.general.models_dir);
+        let logs_dir = self.resolve_path(&cfg.general.logs_dir);
+        let cache_dir = self.resolve_path(&cfg.general.cache_dir);
+
+        self.check_write(&server_exe)?;
+        self.check_write(&install_dir)?;
+
+        if Self::is_link_or_reparse(&server_exe) {
+            return Err("server_exe must not be a symbolic link or reparse point".into());
+        }
+
+        let protected = [models_dir.as_path(), logs_dir.as_path(), cache_dir.as_path()];
+        crate::rocm_updater::validate_install_dir(&self.root, &install_dir, &protected)
+    }
+
     pub fn validate(&self, cfg: &crate::config::AppConfig) -> Result<(), String> {
         for p in [
             &cfg.general.logs_dir,

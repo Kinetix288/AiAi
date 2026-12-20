@@ -21,6 +21,8 @@ pub struct RuntimeUpdateInfo {
     pub update_available: bool,
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
+    #[serde(default)]
+    pub asset_sha256: Option<String>,
     pub release_url: Option<String>,
     pub error: Option<String>,
 }
@@ -86,6 +88,26 @@ pub struct GhRelease {
 pub struct GhAsset {
     pub name: String,
     pub browser_download_url: String,
+    #[serde(default)]
+    pub digest: Option<String>,
+}
+
+/// Parses a trusted SHA-256 digest string (e.g. `"sha256:<64 hex>"` or bare `<64 hex>`).
+pub fn parse_sha256_digest(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex_part = if let Some(rest) = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+    {
+        rest.trim()
+    } else {
+        trimmed
+    };
+    if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex_part.to_ascii_lowercase())
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -402,6 +424,7 @@ async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> Ru
                 update_available: false,
                 asset_name: None,
                 asset_url: None,
+                asset_sha256: None,
                 release_url: None,
                 error: Some(format!("GitHub request failed: {}", e)),
             };
@@ -415,6 +438,7 @@ async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> Ru
             update_available: false,
             asset_name: None,
             asset_url: None,
+            asset_sha256: None,
             release_url: None,
             error: Some(format!("GitHub API returned HTTP {}", resp.status())),
         };
@@ -429,6 +453,7 @@ async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> Ru
                 update_available: false,
                 asset_name: None,
                 asset_url: None,
+                asset_sha256: None,
                 release_url: None,
                 error: Some(format!("Failed to parse GitHub release: {}", e)),
             };
@@ -445,12 +470,17 @@ async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> Ru
         _ => false,
     };
 
+    let asset_sha256 = asset
+        .and_then(|a| a.digest.as_deref())
+        .and_then(parse_sha256_digest);
+
     RuntimeUpdateInfo {
         current_version,
         latest_version,
         update_available,
         asset_name: asset.map(|a| a.name.clone()),
         asset_url: asset.map(|a| a.browser_download_url.clone()),
+        asset_sha256,
         release_url: Some(release.html_url),
         error: None,
     }
@@ -540,14 +570,25 @@ mod tests {
             GhAsset {
                 name: "llama-b1420-bin-linux-rocm-gfx110X.tar.gz".into(),
                 browser_download_url: "https://example.com/linux.tar.gz".into(),
+                digest: None,
             },
             GhAsset {
                 name: "llama-b1420-bin-win-hip-radeon-gfx110X.zip".into(),
                 browser_download_url: "https://example.com/win.zip".into(),
+                digest: Some(
+                    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                ),
             },
         ];
         let matched = match_rocm_asset(&assets).expect("should match Windows gfx110X zip");
         assert_eq!(matched.name, "llama-b1420-bin-win-hip-radeon-gfx110X.zip");
+        assert_eq!(
+            parse_sha256_digest(matched.digest.as_deref().unwrap()),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into())
+        );
+        assert_eq!(parse_sha256_digest("sha256:short"), None);
+        assert_eq!(parse_sha256_digest(""), None);
     }
 
     #[tokio::test]

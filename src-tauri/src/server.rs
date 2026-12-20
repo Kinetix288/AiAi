@@ -1276,7 +1276,7 @@ impl ServerManager {
     pub async fn update_rocm_runtime(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
         let _op = self.op_lock.lock().await;
 
-        let (was_active, asset_url, asset_name, install_dir, cache_dir, cooldown_ms) = {
+        let (was_active, asset_url, asset_name, asset_sha256, install_dir, cache_dir, cooldown_ms) = {
             let mut guard = self.inner.lock().unwrap();
             if guard.rocm_updating {
                 return Err("ROCm runtime update already in progress".to_string());
@@ -1288,16 +1288,19 @@ impl ServerManager {
             let url = runtime.asset_url.clone().ok_or_else(|| {
                 "No Windows gfx110X .zip asset found in latest release".to_string()
             })?;
+            let sha256 = runtime
+                .asset_sha256
+                .as_deref()
+                .and_then(updates::parse_sha256_digest)
+                .ok_or_else(|| {
+                    "Missing trusted release SHA-256 digest for ROCm update".to_string()
+                })?;
             let name = runtime
                 .asset_name
                 .clone()
                 .unwrap_or_else(|| "llamacpp-rocm-update.zip".to_string());
 
-            let server_exe = self.paths.resolve_path(&guard.config.general.server_exe);
-            let install_dir = server_exe
-                .parent()
-                .map(|p| p.to_path_buf())
-                .ok_or_else(|| "Invalid server_exe path".to_string())?;
+            let install_dir = self.paths.validate_runtime_dir(&guard.config)?;
             let cache_dir = self.paths.resolve_path(&guard.config.general.cache_dir);
             let was_active = matches!(
                 guard.status,
@@ -1306,7 +1309,7 @@ impl ServerManager {
             let cooldown_ms = guard.config.general.vram_release_cooldown_ms;
 
             guard.rocm_updating = true;
-            (was_active, url, name, install_dir, cache_dir, cooldown_ms)
+            (was_active, url, name, sha256, install_dir, cache_dir, cooldown_ms)
         };
 
         self.emit_state(&app);
@@ -1357,6 +1360,7 @@ impl ServerManager {
             rocm_updater::download_zip_with_progress(
                 &asset_url,
                 &zip_path,
+                &asset_sha256,
                 &self.config_clone().downloads,
                 |pct, done, total, speed, n| {
                     let mb_done = done as f64 / (1024.0 * 1024.0);
@@ -1383,12 +1387,18 @@ impl ServerManager {
             emit_progress(
                 "extracting",
                 None,
-                "Backing up current runtime, extracting new build, and verifying ROCm0...".into(),
+                "Verifying archive digest, backing up runtime, extracting, and checking ROCm0...".into(),
             );
 
             let install_clone = install_dir.clone();
             let zip_clone = zip_path.clone();
+            let sha_clone = asset_sha256.clone();
             tokio::task::spawn_blocking(move || {
+                if let Err(err) = rocm_updater::verify_zip_sha256(&zip_clone, &sha_clone) {
+                    let _ = std::fs::remove_file(&zip_clone);
+                    crate::fast_download::remove_staging_files(&zip_clone.with_extension("zip.part"));
+                    return Err(err);
+                }
                 rocm_updater::apply_update_with_verifier(
                     &install_clone,
                     &zip_clone,

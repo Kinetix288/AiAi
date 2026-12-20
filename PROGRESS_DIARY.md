@@ -13,6 +13,7 @@ Slices 1–7 implemented. Slice 8 Windows verification passed on 89246036e9a8847
 
 ## Completed Slices
 
+- 2026-12-20 - See [AUDIT_NOTES.md](AUDIT_NOTES.md) for Phase 6 findings and [AGENTS.md](AGENTS.md) for project guardrails and commands.
 - 2026-12-20 03:21 CET — Preflight only. Inspected main and created PROGRESS_DIARY.md on phase6/preflight. No implementation slices completed.
 - 2026-12-20 03:24 CET — Baseline restored from Phase5-source.zip (src/, src-tauri/src/, src-tauri/Cargo.toml). Removed only hash-matched IMPLEMENTATION_PLAN.md. Updated PROGRESS_DIARY.md.
 - 2026-12-20 03:26 CET — Slice 1 — Port conflict and safe recovery. Files: main.rs single_instance.rs ports.rs server.rs lib.rs src/App.tsx src/types.ts, PROGRESS_DIARY.md.
@@ -25,6 +26,7 @@ Slices 1–7 implemented. Slice 8 Windows verification passed on 89246036e9a8847
 - 2026-12-20 03:40 CET — Slice 8 — Windows release verification and portable installer. Files: benchmark.rs server.rs diagnostics.rs .github/workflows/phase6.yml scripts/Deploy-Phase6.ps1, PROGRESS_DIARY.md.
 - 2026-12-20 03:52 CET — Slice 8 verification — pinned Node 24 checkout and artifact actions in .github/workflows/phase6.yml. Updated PROGRESS_DIARY.md.
 - 2026-12-20 04:07 CET — Slice 8 build and artifact verification complete. Final results recorded in PROGRESS_DIARY.md.
+- 2026-12-20 05:27 CET — Audit Critical #1 & #2 fixed on phase6/preflight. Files: paths.rs rocm_updater.rs fast_download.rs updates.rs server.rs, PROGRESS_DIARY.md. `cargo test --manifest-path src-tauri\Cargo.toml` passed (46 passed, 0 failed, 0 warnings).
 
 ## Decisions & Gotchas
 
@@ -43,6 +45,8 @@ Slices 1–7 implemented. Slice 8 Windows verification passed on 89246036e9a8847
 - Tests were added alongside each slice. Final Windows jobs build and verify in parallel. Package deploy script checks SHA-256 before copying, after staging and after atomic replacement, preserving the previous executable in portable cache.
 - The only verification warning came from GitHub Actions. The two action revisions use node24. No launcher dependencies changed.
 - Use run 50572601513, which supersedes run 50571565117. Changes remain on phase6/preflight, main unchanged.
+- Audit Critical #1 (ROCm rollback data loss): `validate_install_dir` and `PortablePaths::validate_runtime_dir` require the dedicated canonical `<root>\llama-cpp-rocm` folder, reject `..`, symlinks/junctions/reparse points, and overlap with `models_dir`, `logs_dir`, or `cache_dir`. `apply_update_with_verifier` no longer deletes a pre-existing `.bak` before checking the live install—it stops for manual recovery so retries after interruption cannot erase the sole rollback copy.
+- Audit Critical #2 (resumed runtime download integrity): `GhAsset.digest` / `RuntimeUpdateInfo.asset_sha256` parse trusted SHA-256 digests (`parse_sha256_digest`). `rocm_updater::download_zip_with_progress` and `server.rs` fail closed if the digest is missing/invalid or mismatches before rename/extraction, invalidating bad `.part` / `.meta.json` staging files. `fast_download.rs` requires a non-empty validator (`identity` or `ETag`) to resume, cleans stale metadata on fresh restart, and runs `sync_data()` before checkpointing progress metadata.
 
 ## Known Issues / Broken State
 
