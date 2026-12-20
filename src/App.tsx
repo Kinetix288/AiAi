@@ -847,7 +847,7 @@ export default function App() {
         )}
 
         {activeTab === "import" && (
-          <ImportModelTab importing={snap.hf_importing} onError={handleError} />
+          <ImportModelTab queue={snap.downloads} importing={snap.hf_importing} onError={handleError} />
         )}
 
         {activeTab === "logs" && (

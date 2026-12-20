@@ -69,6 +69,7 @@ pub struct ServerSnapshot {
     pub benchmark_history: Vec<BenchmarkHistoryEntry>,
     pub best_runs: Vec<usize>,
     pub hf_importing: bool,
+    pub downloads: Vec<crate::queue::Row>,
     pub active_log_out: Option<String>,
     pub active_log_err: Option<String>,
     pub last_status_note: Option<String>,
@@ -95,6 +96,7 @@ struct InnerState {
     benchmark_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     benchmark_history: BenchmarkHistory,
     hf_importing: bool,
+    queue: crate::queue::Queue,
     hf_cancel: Option<watch::Sender<bool>>,
     cleanup_import: bool,
     last_log_pair: Option<LogPair>,
@@ -265,6 +267,7 @@ impl ServerManager {
                 benchmark_cancel: None,
                 benchmark_history,
                 hf_importing: false,
+                queue: Default::default(),
                 hf_cancel: None,
                 cleanup_import: false,
                 last_log_pair: None,
@@ -329,6 +332,7 @@ impl ServerManager {
             best_runs: guard.benchmark_history.best_indices().into_iter()
                 .map(|i| guard.benchmark_history.entries.len() - 1 - i).collect(),
             hf_importing: guard.hf_importing,
+            downloads: guard.queue.rows.clone(),
             active_log_out: guard
                 .last_log_pair
                 .as_ref()
@@ -1555,7 +1559,40 @@ impl ServerManager {
         .await
     }
 
-    pub async fn start_hf_import(
+    pub fn edit_queue(&self, app: &AppHandle, action: &str, id: u64) -> Result<(), String> {
+        self.inner.lock().unwrap().queue.edit(action, id)?;
+        self.emit_state(app);
+        Ok(())
+    }
+
+    pub fn enqueue(self: &Arc<Self>, app: AppHandle, repo: String, quant: HfQuantEntry,
+        custom_slug: Option<String>) -> Result<(), String> {
+        let repo = hf_importer::parse_hf_repo_input(&repo)?;
+        let slug = custom_slug.as_deref().unwrap_or(&quant.suggested_slug).trim()
+            .chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else { '-' }).collect::<String>().trim_matches('-').to_string();
+        if quant.shard_count == 0 || quant.shard_count != quant.expected_shards {
+            return Err("Incomplete shard set".into());
+        }
+        let start = self.inner.lock().unwrap().queue.push(repo, quant, slug)?;
+        self.emit_state(&app);
+        if start {
+            let mgr = Arc::clone(self);
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let job = mgr.inner.lock().unwrap().queue.take();
+                    let Some((row, quant)) = job else { break };
+                    let result = mgr.start_hf_import(app.clone(), row.repo, quant, Some(row.slug)).await;
+                    mgr.inner.lock().unwrap().queue.finish(row.id, result);
+                    mgr.emit_state(&app);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    async fn start_hf_import(
         self: &Arc<Self>,
         app: AppHandle,
         repo_id: String,
@@ -1613,12 +1650,11 @@ impl ServerManager {
 
             // Pre-check disk space accounting for any bytes already present for resume
             let already = hf_importer::bytes_already_on_disk(&dest_dir, &quant.shards);
-            let free_bytes = win32_process::get_disk_space(&models_dir)
-                .map(|d| d.free_bytes)
-                .unwrap_or(0);
-            if free_bytes > 0 {
-                hf_importer::check_disk_space_requirement(free_bytes, quant.total_bytes, already)?;
-            }
+            let free_bytes = win32_process::get_disk_space(&models_dir)?.free_bytes;
+            let bytes = quant.shards.iter().try_fold(0u64, |sum, s| sum.checked_add(s.size))
+                .ok_or("Invalid download size")?;
+            if bytes != quant.total_bytes { return Err("Download size mismatch".into()); }
+            hf_importer::check_disk_space_requirement(free_bytes, bytes, already)?;
 
             let (cancel_tx, cancel_rx) = watch::channel(false);
             guard.hf_importing = true;

@@ -11,6 +11,7 @@ pub mod logs;
 pub mod models;
 pub mod paths;
 mod ports;
+mod queue;
 pub mod rocm_updater;
 pub mod server;
 pub mod single_instance;
@@ -265,7 +266,7 @@ async fn start_hf_import(
     custom_slug: Option<String>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(&mgr);
-    mgr.start_hf_import(app, repo_id, quant, custom_slug).await
+    mgr.enqueue(app, repo_id, quant, custom_slug)
 }
 
 #[tauri::command]
@@ -423,6 +424,7 @@ pub fn run(
             open_logs_folder,
             inspect_hf_repo,
             start_hf_import,
+            edit_queue,
             cancel_hf_import,
             get_model_profile,
             save_model_profile,
@@ -723,4 +725,9 @@ fn export_benchmarks(app: AppHandle, mgr: State<'_, Arc<ServerManager>>,
     rows.retain(|r| (model.is_empty() || r.model_id == model)
         && (preset.is_empty() || r.preset == preset));
     diagnostics::export(&mgr.paths, "benchmarks", "csv", &benchmark::csv(&rows))
+}
+
+#[tauri::command]
+fn edit_queue(app: AppHandle, mgr: State<'_, Arc<ServerManager>>, action: String, id: u64) -> Result<(), String> {
+    mgr.edit_queue(&app, &action, id)
 }

@@ -18,6 +18,7 @@ import type {
 
 interface ImportModelTabProps {
   importing: boolean;
+  queue: import("../types").ServerSnapshot["downloads"];
   onError: (msg: string) => void;
 }
 
@@ -38,7 +39,7 @@ function formatEta(secs: number | null): string {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
+export function ImportModelTab({ importing, onError, queue }: ImportModelTabProps) {
   const [query,Q]=useState(""),[sort,S]=useState("downloads"),[author,A]=useState("")
  const [hits,H]=useState<{id:string,downloads:number,likes:number,lastModified?:string,tags:string[]}[]>([])
  const [vision,V]=useState(-1), [searching,busy]=useState(false)
@@ -104,7 +105,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
 
   async function handleStartImport() {
     if (!inspection || !selectedQuant) return;
-    setProgress(null);
+    if (!importing) setProgress(null);
     try {
       await invoke("start_hf_import", {
         repoId: inspection.repo_id,
@@ -116,6 +117,10 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
     }
   }
 
+  const edit = (action: string, id = 0) => invoke("edit_queue", {action, id}).catch(e => onError(String(e)));
+  const firstPending = queue.find(r => r.status === "pending")?.id;
+  const active = queue.find(r => r.status === "active");
+
   async function handleCancel(cleanupParts: boolean) {
     try {
       await invoke("cancel_hf_import", { cleanupParts });
@@ -126,12 +131,29 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
 
   return (
     <div className="flex flex-col gap-5">
+      {!!queue.length && <section className="tools bay">
+        <div className="row">
+          <h2 className="mr-auto">Download queue · {queue.filter(r => r.status === "pending").length} pending</h2>
+          <button onClick={() => edit("clear")}>Clear Completed</button>
+        </div>
+        <div className="max-h-56 overflow-auto">
+          {queue.map(row => <div key={row.id} className="row border-t border-[#343842]">
+            <div className="flex-1 min-w-0 break-all"><strong>{row.slug}</strong> · {row.status}
+              <br/><small>{row.repo} {row.error}</small>
+            </div>
+            {row.status === "pending" && <button disabled={row.id === firstPending} onClick={() => edit("up", row.id)}>Move Up</button>}
+            {row.status !== "active" && <button onClick={() => edit("remove", row.id)}>Remove</button>}
+            {row.status === "active" && importing && progress?.slug !== row.slug &&
+              <button onClick={() => handleCancel(false)}>Cancel · Keep Partial</button>}
+          </div>)}
+        </div>
+      </section>}
 <section className="tools bay">
 <h2>Search Hugging Face · GGUF</h2>
 <div className="row"><input className="flex-1" placeholder="Search models" value={query} onChange={e=>Q(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")search()}}/>
 <input placeholder="Author (optional)" value={author} onChange={e=>A(e.target.value)}/>
 {["Downloads","Trending","Recent","Likes"].map(v=><button key={v} aria-pressed={sort===v.toLowerCase()} onClick={()=>S(v.toLowerCase())}>{v}</button>)}<button disabled={searching} onClick={search}>{searching?"Searching…":"Search"}</button></div>
-<div className="max-h-60 overflow-auto">{hits.map(hit=><div className="row" key={hit.id}><div className="flex-1"><strong>{hit.id}</strong><br/><small>{hit.downloads.toLocaleString()} downloads · {hit.likes} likes · {hit.lastModified?.slice(0,10)} · {hit.tags.slice(0,4).join(" / ")}</small></div><button disabled={inspecting||importing} onClick={()=>handleInspect(hit.id)}>Inspect Quants</button></div>)}</div></section>
+<div className="max-h-60 overflow-auto">{hits.map(hit=><div className="row" key={hit.id}><div className="flex-1"><strong>{hit.id}</strong><br/><small>{hit.downloads.toLocaleString()} downloads · {hit.likes} likes · {hit.lastModified?.slice(0,10)} · {hit.tags.slice(0,4).join(" / ")}</small></div><button disabled={inspecting} onClick={()=>handleInspect(hit.id)}>Inspect Quants</button></div>)}</div></section>
       <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
@@ -157,18 +179,18 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
             value={repoInput}
             onChange={(e) => setRepoInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !inspecting && !importing) {
+              if (e.key === "Enter" && !inspecting) {
                 handleInspect();
               }
             }}
             placeholder="owner/repo or https://huggingface.co/owner/repo"
-            disabled={importing}
+            
             className="flex-1 min-w-[280px] h-[42px] rounded-lg bg-[#0B0C0E] border border-[#262930] px-4 text-[14px] font-mono text-[#F2F4F8] placeholder:text-[#5C6370] outline-none focus:border-[var(--accent)]"
           />
           <button
             type="button"
             onClick={()=>handleInspect()}
-            disabled={inspecting || importing || !repoInput.trim()}
+            disabled={inspecting || !repoInput.trim()}
             className="h-[42px] px-6 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
           >
             <Search className="w-4 h-4" />
@@ -178,7 +200,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
       </section>
 
       {/* Live Resumable Progress Well */}
-      {(importing || progress) && progress && (
+      {progress && active?.slug === progress.slug && (
         <section className="bg-[#0B0C0E] border border-[var(--accent)]/60 rounded-lg p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2.5 text-[14px] font-medium text-[#F2F4F8] min-w-0">
@@ -258,7 +280,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                 <button
                   key={q.id}
                   type="button"
-                  disabled={importing}
+                  
                   onClick={() => {
                     setSelectedId(q.id);
                     setCustomSlug(q.suggested_slug);
@@ -329,7 +351,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                     type="text"
                     value={customSlug}
                     onChange={(e) => setCustomSlug(e.target.value)}
-                    disabled={importing}
+                    
                     className="flex-1 h-[40px] rounded-lg bg-[#0B0C0E] border border-[#262930] px-3 text-[14px] font-mono text-[#F2F4F8] outline-none focus:border-[var(--accent)]"
                   />
                 </label>
@@ -337,11 +359,11 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                 <button
                   type="button"
                   onClick={handleStartImport}
-                  disabled={importing || !customSlug.trim()}
+                  disabled={!customSlug.trim() || selectedQuant.shard_count !== selectedQuant.expected_shards}
                   className="h-[42px] px-6 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
                 >
                   <Download className="w-4 h-4" />
-                  {importing ? "Importing..." : "Download & Import"}
+                  {queue.some(r => r.status === "active" || r.status === "pending") ? "Add to Queue" : "Download & Import"}
                 </button>
               </div>
             </div>

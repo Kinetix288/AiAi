@@ -239,6 +239,7 @@ export interface ServerSnapshot {
   best_runs: number[];
   benchmark_history: BenchmarkHistoryEntry[];
   hf_importing: boolean;
+  downloads: {id:number; slug:string; repo:string; status:string; error:string|null}[];
   active_log_out: string | null;
   active_log_err: string | null;
   last_status_note: string | null;
