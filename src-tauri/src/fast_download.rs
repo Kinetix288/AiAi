@@ -124,13 +124,13 @@ pub async fn fetch(
         .read_timeout(Duration::from_secs(90))
         .build()
         .map_err(err)?;
-    let probe = request(&client, Url::parse(url).map_err(err)?, &opts.hf_token)
+    let probe_fut = request(&client, Url::parse(url).map_err(err)?, &opts.hf_token)
         .header(RANGE, "bytes=0-0")
-        .send()
-        .await
-        .map_err(safe_http_err)?
-        .error_for_status()
-        .map_err(safe_http_err)?;
+        .send();
+    let probe = tokio::select! {
+        r = probe_fut => r.map_err(safe_http_err)?.error_for_status().map_err(safe_http_err)?,
+        _ = cancel.changed() => return Err("Cancelled".into()),
+    };
     let edge = probe.url().clone();
     let partial = probe.status().as_u16() == 206;
     let size = if partial {
@@ -204,7 +204,7 @@ pub async fn fetch(
  async move{
  if pos==end{return Ok::<(),String>(())}
  if segmented{req=req.header(RANGE,format!("bytes={pos}-{}",end-1));}
- let mut response=req.send().await.map_err(safe_http_err)?.error_for_status().map_err(safe_http_err)?;
+ let mut response=tokio::select!{r=req.send()=>r.map_err(safe_http_err)?.error_for_status().map_err(safe_http_err)?,_=stop.changed()=>return Err("Cancelled".into())};
  if segmented && (response.status().as_u16()!=206||response.headers().get(CONTENT_RANGE).and_then(|h|h.to_str().ok())!=Some(format!("bytes {pos}-{}/{size}",end-1).as_str())){return Err("Invalid CDN byte range".into())}
  let mut block=Vec::with_capacity(524288);
  loop{

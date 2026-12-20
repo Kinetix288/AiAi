@@ -449,6 +449,16 @@ pub fn finalize_and_verify_part(
     expected_sha256: Option<&str>,
     hash_cache_path: &Path,
 ) -> Result<String, String> {
+    finalize_and_verify_part_with_cancel(part_path, final_path, expected_sha256, hash_cache_path, || false)
+}
+
+pub fn finalize_and_verify_part_with_cancel(
+    part_path: &Path,
+    final_path: &Path,
+    expected_sha256: Option<&str>,
+    hash_cache_path: &Path,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<String, String> {
     let computed = updates::compute_sha256_streaming(part_path)
         .map_err(|e| format!("SHA-256 read failed for {}: {}", part_path.display(), e))?;
 
@@ -466,6 +476,10 @@ pub fn finalize_and_verify_part(
                 computed
             ));
         }
+    }
+
+    if is_cancelled() {
+        return Err("Cancelled".into());
     }
 
     fs::rename(part_path, final_path).map_err(|e| {
@@ -661,10 +675,16 @@ pub async fn download_shard_resumable(
         |done, _, rate, n| report(done, rate, "downloading", n),
     )
     .await?;
+    if *cancel.borrow() {
+        return Err("Cancelled".into());
+    }
     report(shard.size, 0., "verifying", 0);
     let cache = cache.to_owned();
+    let cancel_check = cancel.clone();
     tokio::task::spawn_blocking(move || {
-        finalize_and_verify_part(&part, &target, Some(&oid), &cache)
+        finalize_and_verify_part_with_cancel(&part, &target, Some(&oid), &cache, || {
+            *cancel_check.borrow()
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -892,6 +912,21 @@ mod tests {
         assert!(res.is_err());
         assert!(!part_bad.exists(), "corrupt .part must be removed");
         assert!(!final_bad.exists());
+
+        // 3. Cancelled during hashing -> preserves .part and does not publish final shard
+        let part_cancel = root.join("cancel.gguf.part");
+        let final_cancel = root.join("cancel.gguf");
+        fs::write(&part_cancel, b"valid model bytes").unwrap();
+        let cancel_res = finalize_and_verify_part_with_cancel(
+            &part_cancel,
+            &final_cancel,
+            Some(&expected_sha),
+            &hash_cache,
+            || true,
+        );
+        assert_eq!(cancel_res.unwrap_err(), "Cancelled");
+        assert!(part_cancel.exists(), "cancelled .part must remain for resume");
+        assert!(!final_cancel.exists(), "cancelled shard must not be published");
 
         let _ = fs::remove_dir_all(&root);
     }

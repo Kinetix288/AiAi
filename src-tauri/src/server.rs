@@ -1863,12 +1863,16 @@ impl ServerManager {
             let mut guard = self.inner.lock().unwrap();
             guard.hf_importing = false;
             guard.hf_cancel = None;
+            let mut cleanup_errors = Vec::new();
             if guard.cleanup_import {
                 for file in &quant.shards {
-                    for suffix in [".part", ".part.meta.json"] {
-                        let _ = std::fs::remove_file(
-                            dest_dir.join(format!("{}{suffix}", file.filename)),
-                        );
+                    for suffix in [".part", ".part.meta.json", ".part.meta.json.tmp"] {
+                        let p = dest_dir.join(format!("{}{suffix}", file.filename));
+                        if let Err(e) = std::fs::remove_file(&p) {
+                            if e.kind() != std::io::ErrorKind::NotFound {
+                                cleanup_errors.push(format!("{}: {}", p.display(), e));
+                            }
+                        }
                     }
                 }
                 let _ = std::fs::remove_dir(&dest_dir);
@@ -1895,7 +1899,17 @@ impl ServerManager {
                     err
                 }
                 Err(e) => {
-                    guard.last_status_note = Some(format!("Import stopped: {}", e));
+                    let note = if cleanup_errors.is_empty() {
+                        format!("Import stopped: {}", e)
+                    } else {
+                        format!(
+                            "Import stopped: {} (cleanup failed for {} file{})",
+                            e,
+                            cleanup_errors.len(),
+                            if cleanup_errors.len() == 1 { "" } else { "s" }
+                        )
+                    };
+                    guard.last_status_note = Some(note);
                     None
                 }
             }
