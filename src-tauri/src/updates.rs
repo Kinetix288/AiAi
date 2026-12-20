@@ -448,7 +448,7 @@ pub async fn run_update_checks(
 ) -> UpdateCheckResult {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("AIAI-Launcher/0.1.0")
+        .user_agent(concat!("AIAI-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_default();
 
@@ -780,6 +780,16 @@ mod tests {
         assert!(!is_newer_semver("0.1.0", "v0.2.0-beta.1"));
         assert!(!is_newer_semver("0.1.0", "not-a-semver"));
         assert!(!is_newer_semver("0.1.0", "v1.2"));
+
+        // Verify current package version (0.2.0) comparisons
+        let pkg = env!("CARGO_PKG_VERSION");
+        assert_eq!(pkg, "0.2.0");
+        assert!(!is_newer_semver(pkg, "0.2.0"));
+        assert!(!is_newer_semver(pkg, "v0.2.0"));
+        assert!(!is_newer_semver(pkg, "0.1.9"));
+        assert!(is_newer_semver(pkg, "0.2.1"));
+        assert!(is_newer_semver(pkg, "v0.3.0"));
+        assert!(!is_newer_semver(pkg, "0.2.1-beta.1"));
     }
 
     #[test]

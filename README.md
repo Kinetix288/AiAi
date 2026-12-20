@@ -21,7 +21,7 @@ Download `AIAI Launcher_<version>_x64-setup.exe` from [GitHub Releases](https://
 
 2. **Silent / Unattended CLI Install**
    ```powershell
-   "AIAI Launcher_0.1.0_x64-setup.exe" /S /MODELSDIR=D:\AI-Models /D=E:\AIAI
+   "AIAI Launcher_0.2.0_x64-setup.exe" /S /MODELSDIR=D:\AI-Models /D=E:\AIAI
    ```
    > **Important NSIS ordering rule:** `/D=<install_dir>` **must** be the final argument on the command line and **must not** be wrapped in quotes, even if the path contains spaces.
 
