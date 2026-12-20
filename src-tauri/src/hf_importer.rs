@@ -465,9 +465,14 @@ pub fn finalize_and_verify_part_with_cancel(
     if let Some(expected) = expected_sha256 {
         let exp = expected.trim();
         if !exp.is_empty() && !computed.eq_ignore_ascii_case(exp) {
-            let _ = fs::remove_file(part_path);
+            let cleanup_errs = crate::fast_download::remove_staging_files(part_path);
+            let status = if cleanup_errs.is_empty() {
+                "Corrupt .part file removed.".to_string()
+            } else {
+                format!("Cleanup failed: {}", cleanup_errs.join("; "))
+            };
             return Err(format!(
-                "SHA-256 mismatch for {} (expected {}, got {}). Corrupt .part file removed.",
+                "SHA-256 mismatch for {} (expected {}, got {}). {status}",
                 final_path
                     .file_name()
                     .and_then(|n| n.to_str())

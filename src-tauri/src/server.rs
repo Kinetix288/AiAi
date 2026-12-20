@@ -2404,9 +2404,17 @@ impl ServerManager {
                     )
                     .await?;
                     if !hf_importer::hash(&part).await?.eq_ignore_ascii_case(oid) {
-                        return Err(
-                            "Update failed SHA-256 verification. Original model unchanged.".into(),
-                        );
+                        let cleanup_errs = crate::fast_download::remove_staging_files(&part);
+                        if cleanup_errs.is_empty() {
+                            return Err(
+                                "Update failed SHA-256 verification. Corrupt staging file removed; original model unchanged."
+                                    .into(),
+                            );
+                        }
+                        return Err(format!(
+                            "Update failed SHA-256 verification. Original model unchanged (cleanup failed: {}).",
+                            cleanup_errs.join("; ")
+                        ));
                     }
                 }
                 changed.push((part, path.clone()));

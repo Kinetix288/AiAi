@@ -56,8 +56,11 @@ where
         .await
         .map_err(|e| format!("SHA-256 verification task panicked: {}", e))?;
     if let Err(err) = verify_res {
-        crate::fast_download::remove_staging_files(&tmp_path);
-        return Err(err);
+        let cleanup_errs = crate::fast_download::remove_staging_files(&tmp_path);
+        if cleanup_errs.is_empty() {
+            return Err(err);
+        }
+        return Err(format!("{err} (cleanup failed: {})", cleanup_errs.join("; ")));
     }
 
     fs::rename(&tmp_path, dest_path)

@@ -87,11 +87,17 @@ pub(crate) fn meta_path_for(part: &Path) -> std::path::PathBuf {
     ))
 }
 
-pub(crate) fn remove_staging_files(part: &Path) {
+pub(crate) fn remove_staging_files(part: &Path) -> Vec<String> {
     let meta = meta_path_for(part);
+    let mut errors = Vec::new();
     for p in [part, meta.as_path(), meta.with_extension("json.tmp").as_path()] {
-        let _ = fs::remove_file(p);
+        if let Err(e) = fs::remove_file(p) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("{}: {}", p.display(), e));
+            }
+        }
     }
+    errors
 }
 
 fn can_resume(segmented: bool, identity: &str, etag: &str) -> bool {
@@ -422,6 +428,26 @@ fn resume_metadata() {
     assert_eq!(load(&file, "b", 10, 2), None);
     assert_eq!(load(&file, "a", 10, 2), Some(state));
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn remove_staging_files_cleans_and_reports_failures() {
+    let dir = std::env::temp_dir().join(format!("aiai_stage_{}", rand::random::<u64>()));
+    fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("model.gguf.part");
+    let meta = meta_path_for(&part);
+    let tmp = meta.with_extension("json.tmp");
+    fs::write(&part, b"bad").unwrap();
+    fs::write(&meta, b"{}").unwrap();
+    fs::write(&tmp, b"{}").unwrap();
+    assert!(remove_staging_files(&part).is_empty());
+    assert!(!part.exists() && !meta.exists() && !tmp.exists());
+
+    // Simulate unremovable staging target (directory where file expected)
+    fs::create_dir(&part).unwrap();
+    let errs = remove_staging_files(&part);
+    assert!(!errs.is_empty(), "expected cleanup failure to be reported");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
