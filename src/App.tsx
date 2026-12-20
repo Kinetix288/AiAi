@@ -178,7 +178,14 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [snap?.status, snap?.loading_started_ms]);
 
-  // Live Telemetry polling — ONLY when Dashboard is open AND server is active
+  const [docVisible, setDocVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onVis = () => setDocVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  // Live Telemetry polling — ONLY when Dashboard is open, visible AND server is active
   const isServerActive =
     snap?.status === "ready" || snap?.status === "generating";
   useEffect(() => {
@@ -187,6 +194,7 @@ export default function App() {
       setTpsHistory([]);
       return;
     }
+    if (!docVisible) return;
 
     let cancelled = false;
     let timer: number | undefined;
@@ -209,9 +217,13 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isServerActive, snap?.port, snap?.active_model_id]);
+  }, [isServerActive, docVisible, snap?.port, snap?.active_model_id]);
 
-  // Live Log Tail polling — ONLY when LOGS tab is open
+  // Live Log Tail polling — reads once on sleep/error, polls every 1.5s only while active & visible
+  const isLogPollingActive =
+    snap?.status === "loading" ||
+    snap?.status === "ready" ||
+    snap?.status === "generating";
   useEffect(() => {
     if (activeTab !== "logs") return;
 
@@ -243,12 +255,17 @@ export default function App() {
     };
 
     pollLogs();
+    if (!isLogPollingActive || !docVisible) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const id = window.setInterval(pollLogs, 1500);
     return () => {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [activeTab, logStream, snap?.active_log_err, snap?.active_log_out]);
+  }, [activeTab, logStream, isLogPollingActive, docVisible, snap?.active_log_err, snap?.active_log_out]);
 
   const handleError = useCallback((msg: string) => {
     setErrorBanner(msg);

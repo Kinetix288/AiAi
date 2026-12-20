@@ -114,11 +114,21 @@ pub fn parse_prometheus_metrics(text: &str) -> ParsedMetrics {
 
 /// Poll `/metrics`, `/slots`, and best-effort AMD DXGI + PDH VRAM.
 /// Called on-demand ONLY while the Dashboard window is open and the server is active.
-pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetrySnapshot {
+/// Re-checks `still_active()` before issuing `/slots` and `/metrics` so a stale poll
+/// cannot outlive server sleep, restart, or window close.
+pub async fn poll_live_telemetry(
+    port: u16,
+    api_key: Option<&str>,
+    still_active: impl Fn() -> bool,
+) -> Option<TelemetrySnapshot> {
     let vram = tokio::task::spawn_blocking(dxgi::query_amd_vram)
         .await
         .ok()
         .flatten();
+
+    if !still_active() {
+        return None;
+    }
 
     let client = reqwest::Client::builder()
         .no_proxy().redirect(reqwest::redirect::Policy::none())
@@ -206,6 +216,10 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
         }
     }
 
+    if !still_active() {
+        return None;
+    }
+
     // 1. /metrics
     let metrics_url = format!("http://127.0.0.1:{}/metrics", port);
     let mut m_req = client.get(&metrics_url);
@@ -229,7 +243,7 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
         _ => None,
     };
 
-    TelemetrySnapshot {
+    Some(TelemetrySnapshot {
         vram,
         prompt_tps: parsed.prompt_tps,
         predicted_tps: parsed.predicted_tps,
@@ -242,7 +256,7 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
         total_slots,
         tokens_predicted_total: parsed.tokens_predicted_total,
         mtp_acceptance_rate: parsed.mtp_acceptance_rate,
-    }
+    })
 }
 
 #[cfg(test)]

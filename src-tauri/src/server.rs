@@ -1251,7 +1251,7 @@ impl ServerManager {
     }
 
     pub async fn poll_telemetry(&self) -> Option<TelemetrySnapshot> {
-        let (is_active, port, api_key) = {
+        let (is_active, run_id, port, api_key) = {
             let guard = self.inner.lock().unwrap();
             let active = matches!(
                 guard.status,
@@ -1259,6 +1259,7 @@ impl ServerManager {
             );
             (
                 active,
+                guard.active_run_id,
                 guard.config.network.port,
                 guard.config.active_api_key().map(|s| s.to_string()),
             )
@@ -1268,7 +1269,15 @@ impl ServerManager {
             return None;
         }
 
-        Some(telemetry::poll_live_telemetry(port, api_key.as_deref()).await)
+        telemetry::poll_live_telemetry(port, api_key.as_deref(), || {
+            let guard = self.inner.lock().unwrap();
+            guard.active_run_id == run_id
+                && matches!(
+                    guard.status,
+                    ServerStateKind::Ready | ServerStateKind::Generating
+                )
+        })
+        .await
     }
 
     pub fn cancel_generation(&self) -> Result<(), String> {
