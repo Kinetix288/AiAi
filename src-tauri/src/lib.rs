@@ -9,6 +9,7 @@ pub mod icons;
 pub mod logs;
 pub mod models;
 pub mod paths;
+mod ports;
 pub mod rocm_updater;
 pub mod server;
 pub mod single_instance;
@@ -397,6 +398,7 @@ pub fn run(
             unload_server,
             restart_server,
             restart_with_fallback,
+            switch_free_port,
             switch_model,
             switch_preset,
             toggle_lan_mode,
@@ -698,4 +700,9 @@ fn preview_command(
     let mut result = vec![cfg.general.server_exe];
     result.extend(server::redact_cli_args(&args));
     Ok(result)
+}
+
+#[tauri::command]
+async fn switch_free_port(app: AppHandle, mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
+    mgr.switch_free_port(app).await
 }

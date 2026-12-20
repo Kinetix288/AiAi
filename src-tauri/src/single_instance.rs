@@ -1,7 +1,6 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use windows::core::w;
 use windows::Win32::Foundation::{
@@ -103,39 +102,4 @@ impl Drop for SingleInstanceGuard {
             let _ = CloseHandle(mutex);
         }
     }
-}
-
-/// External port guard: checks if an unmanaged `llama-server.exe` is already serving
-/// HTTP 200 on `127.0.0.1:<port>/health` (400 ms timeout).
-pub fn is_external_server_healthy(port: u16, api_key: Option<&str>) -> bool {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(_) => return false,
-    };
-
-    rt.block_on(async move {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_millis(400))
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => return false,
-        };
-
-        let url = format!("http://127.0.0.1:{}/health", port);
-        let mut req = client.get(&url);
-        if let Some(key) = api_key {
-            if !key.is_empty() {
-                req = req.bearer_auth(key);
-            }
-        }
-
-        match req.send().await {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => false,
-        }
-    })
 }

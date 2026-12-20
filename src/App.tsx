@@ -517,13 +517,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() =>
-                  runAction("fallback", () => invoke("restart_with_fallback"))
+                  runAction("recover", () => invoke(snap.crash_info?.port_conflict ? "switch_free_port" : "restart_with_fallback"))
                 }
                 disabled={busyAction !== null}
                 className="h-[40px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <ShieldAlert className="w-4 h-4" />
-                Restart with Safe Fallback
+                {snap.crash_info.port_conflict ? "Switch to Next Free Port" : "Restart with Safe Fallback"}
               </button>
             </div>
 

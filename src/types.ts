@@ -8,6 +8,7 @@ export type ServerStateKind =
 export type StartupMode = "dashboard" | "auto_launch" | "dormant";
 
 export interface CrashInfo {
+  port_conflict: boolean;
   exit_code: number | null;
   message: string;
   stderr_tail: string[];

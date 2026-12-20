@@ -34,6 +34,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrashInfo {
+    pub port_conflict: bool,
     pub exit_code: Option<i32>,
     pub message: String,
     pub stderr_tail: Vec<String>,
@@ -401,6 +402,21 @@ impl ServerManager {
     }
 
     /// Starts (or restarts) `llama-server.exe` with the active model/preset.
+    pub async fn switch_free_port(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+        {
+            let mut g = self.inner.lock().unwrap();
+            if !g.crash_info.as_ref().is_some_and(|c| c.port_conflict) {
+                return Err("Port conflict already resolved".into());
+            }
+            let mut cfg = g.config.clone();
+            cfg.network.port = crate::ports::next_free(&cfg.network.host, cfg.network.port)?;
+            cfg.save_atomic(&self.paths.config_path)?;
+            g.config = cfg;
+        }
+        self.start_server_locked(app, false, false).await
+    }
+
     pub async fn start_server(
         self: &Arc<Self>,
         app: AppHandle,
@@ -471,6 +487,19 @@ impl ServerManager {
             }
         };
 
+        if let Some(message) = crate::ports::conflict(&cfg.network.host, cfg.network.port) {
+            {
+                let mut g = self.inner.lock().unwrap();
+                g.status = ServerStateKind::Error;
+                g.loading_started_ms = None;
+                g.crash_info = Some(CrashInfo {
+                    port_conflict: true, message: message.clone(), exit_code: None, stderr_tail: vec![],
+                });
+            }
+            self.emit_state(&app);
+            return Err(message);
+        }
+
         let resolved_model_file = self.paths.resolve_path(&model_cfg.model_path);
         if !resolved_model_file.is_file() {
             let msg = format!("Model file not found at {}", resolved_model_file.display());
@@ -508,13 +537,11 @@ impl ServerManager {
             .open(&log_pair.err_path)
             .map_err(|e| format!("Failed to open stderr log: {}", e))?;
 
-        let args = assemble_server_args(
-            &cfg,
-            &model_cfg,
-            &cfg.active.preset,
-            use_fallback,
-            &self.paths,
-        );
+        let args = if use_fallback {
+            safe_launch_args(&cfg, &model_cfg, &self.paths)
+        } else {
+            assemble_server_args(&cfg, &model_cfg, &cfg.active.preset, false, &self.paths)
+        };
 
         let job = match JobGuard::new() {
             Ok(j) => j,
@@ -825,6 +852,7 @@ impl ServerManager {
             guard.status = ServerStateKind::Error;
             guard.loading_started_ms = None;
             guard.crash_info = Some(CrashInfo {
+                port_conflict: false,
                 exit_code,
                 message: msg.clone(),
                 stderr_tail: tail,
@@ -854,6 +882,7 @@ impl ServerManager {
             guard.status = ServerStateKind::Error;
             guard.loading_started_ms = None;
             guard.crash_info = Some(CrashInfo {
+                port_conflict: false,
                 exit_code,
                 message,
                 stderr_tail,
@@ -2337,4 +2366,28 @@ fn rollback_shards() {
     assert!(replace_shards(&[(tmp, p.clone()), (dir.join("missing"), dir.join("b"))]).is_err());
     assert_eq!(std::fs::read_to_string(p).unwrap(), "old");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Recovery never inherits custom arguments, speculative drafts or adapters.
+fn safe_launch_args(cfg: &AppConfig, profile: &ModelConfig, paths: &PortablePaths) -> Vec<OsString> {
+    let mut safe = profile.clone();
+    safe.presets.clear();
+    safe.lora_path.clear();
+    safe.extra_args.clear();
+    safe.base_args = "-fa off -c 16384 -ctk q8_0 -ctv q8_0 -ngl 99 --metrics"
+        .split_whitespace().map(String::from).collect();
+    assemble_server_args(cfg, &safe, "", false, paths)
+}
+
+#[test]
+fn safe_launch_is_transient() {
+    let paths = PortablePaths::from_root(std::env::temp_dir());
+    let cfg = AppConfig::default_for_root(&paths.root);
+    let mut profile = cfg.models.values().next().unwrap().clone();
+    profile.extra_args = vec!["--spec-type".into(), "draft-mtp".into()];
+    let before = profile.clone();
+    let args = redact_cli_args(&safe_launch_args(&cfg, &profile, &paths)).join(" ");
+    assert!(args.contains("-fa off -c 16384 -ctk q8_0 -ctv q8_0 -ngl 99"));
+    assert!(!args.contains("draft-mtp"));
+    assert_eq!(profile, before);
 }

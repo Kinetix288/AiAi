@@ -3,9 +3,9 @@
 use aiai_launcher_lib::config::AppConfig;
 use aiai_launcher_lib::paths::PortablePaths;
 use aiai_launcher_lib::single_instance::{
-    is_external_server_healthy, SingleInstanceGuard, SingleInstanceResult,
+    SingleInstanceGuard, SingleInstanceResult,
 };
-use aiai_launcher_lib::win32_process;
+
 
 fn main() {
     let paths = PortablePaths::from_root(std::path::PathBuf::from(r"E:\AIAI"));
@@ -53,12 +53,6 @@ fn main() {
     let logs_dir = paths.resolve_path(&config.general.logs_dir);
     let cache_dir = paths.resolve_path(&config.general.cache_dir);
     let _ = paths.ensure_dirs(&logs_dir, &cache_dir);
-
-    // 3. External port guard: if an unmanaged llama-server is already healthy on port, open Web UI & exit
-    if is_external_server_healthy(config.network.port, config.active_api_key()) {
-        let _ = win32_process::open_web_ui(&config.browser, config.network.port);
-        std::process::exit(0);
-    }
 
     let cli_dormant = std::env::args().any(|a| a.eq_ignore_ascii_case("--dormant"));
 
