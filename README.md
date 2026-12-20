@@ -44,3 +44,8 @@ npm.cmd run build
 cargo test --manifest-path src-tauri\Cargo.toml
 npx.cmd tauri build --bundles nsis
 ```
+
+## CI & Automated Releases
+
+- **CI (`.github/workflows/ci.yml`)**: Runs `tsc --noEmit`, `npm run build`, and `cargo test` on every PR and push to `main`.
+- **Release (`.github/workflows/release.yml`)**: Triggered by pushing a `v*` tag (e.g. `git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0`) or manually via `workflow_dispatch` (defaults to `dry_run: true`). Builds the NSIS installer, generates `SHA256.txt`, uploads artifacts, and creates a draft GitHub Release with silent install instructions.
