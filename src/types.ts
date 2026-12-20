@@ -235,6 +235,7 @@ export interface ServerSnapshot {
   rocm_updating: boolean;
   last_benchmark: BenchmarkResult | null;
   benchmark_running: boolean;
+  best_runs: number[];
   benchmark_history: BenchmarkHistoryEntry[];
   hf_importing: boolean;
   active_log_out: string | null;

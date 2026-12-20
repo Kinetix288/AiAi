@@ -412,6 +412,7 @@ pub fn run(
             poll_telemetry,
             cancel_generation,
             run_speed_test,
+            export_benchmarks,
             update_rocm_runtime,
             read_active_log_tail,
             get_debug_summary,
@@ -713,4 +714,13 @@ async fn switch_free_port(app: AppHandle, mgr: State<'_, Arc<ServerManager>>) ->
 #[tauri::command]
 fn cancel_generation(mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
     mgr.cancel_generation()
+}
+
+#[tauri::command]
+fn export_benchmarks(app: AppHandle, mgr: State<'_, Arc<ServerManager>>,
+    model: String, preset: String) -> Result<String, String> {
+    let mut rows = mgr.snapshot(&app).benchmark_history;
+    rows.retain(|r| (model.is_empty() || r.model_id == model)
+        && (preset.is_empty() || r.preset == preset));
+    diagnostics::export(&mgr.paths, "benchmarks", "csv", &benchmark::csv(&rows))
 }

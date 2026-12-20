@@ -78,12 +78,28 @@ impl BenchmarkHistory {
         entry.delta_gen_tps = prev_tps.map(|prev| entry.gen_tps - prev);
         self.entries.push(entry.clone());
 
+        // Preserve the best result per pair even after it ages out of the recent window.
         if self.entries.len() > MAX_HISTORY_ENTRIES {
-            let drain_count = self.entries.len() - MAX_HISTORY_ENTRIES;
-            self.entries.drain(0..drain_count);
+            let winners = self.best_indices();
+            let cutoff = self.entries.len() - MAX_HISTORY_ENTRIES;
+            let mut index = 0;
+            self.entries.retain(|_| {
+                let keep = index >= cutoff || winners.contains(&index);
+                index += 1;
+                keep
+            });
         }
 
         entry
+    }
+
+    pub fn best_indices(&self) -> std::collections::HashSet<usize> {
+        let mut best = std::collections::HashMap::<(&str, &str), usize>::new();
+        for (i, row) in self.entries.iter().enumerate() {
+            let old = best.entry((&row.model_id, &row.preset)).or_insert(i);
+            if row.gen_tps >= self.entries[*old].gen_tps { *old = i; }
+        }
+        best.into_values().collect()
     }
 
     /// Returns up to `limit` most recent entries, newest first.
@@ -305,6 +321,11 @@ mod tests {
         });
         assert!((e3.delta_gen_tps.unwrap() - 2.5).abs() < 1e-6);
 
+        assert_eq!(history.best_indices(), std::collections::HashSet::from([1, 2]));
+        let mut aged = history.clone();
+        for _ in 0..110 { aged.append_with_delta(e1.clone()); }
+        assert!(aged.entries.contains(&e3));
+        assert!(aged.entries.contains(&e2));
         history.save_atomic(&path).unwrap();
         let reloaded = BenchmarkHistory::load(&path);
         assert_eq!(reloaded.entries.len(), 3);
@@ -315,4 +336,30 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn csv_cell(value: &str) -> String {
+    // Prevent spreadsheet formula evaluation for user-supplied names.
+    let prefix = if value.trim_start().starts_with(['=', '+', '-', '@']) { "'" } else { "" };
+    format!("\"{prefix}{}\"", value.replace('"', "\"\""))
+}
+
+pub fn csv(rows: &[BenchmarkHistoryEntry]) -> String {
+    let mut out = String::from("Date,Build,Model ID,Model,Preset,Gen tok/s,Prefill tok/s,MTP %,Delta tok/s\r\n");
+    for r in rows {
+        let mut fields = [&r.timestamp, &r.llama_build, &r.model_id, &r.model_name, &r.preset]
+            .map(|s| csv_cell(s)).to_vec();
+        fields.extend([r.gen_tps.to_string(), r.prefill_tps.to_string(),
+            r.mtp_acceptance_pct.map(|v| v.to_string()).unwrap_or_default(),
+            r.delta_gen_tps.map(|v| v.to_string()).unwrap_or_default()]);
+        out.push_str(&fields.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+#[test]
+fn escapes_csv() {
+    assert_eq!(csv_cell("a,\"b\"\nc"), "\"a,\"\"b\"\"\nc\"");
+    assert_eq!(csv_cell("=1+1"), "\"'=1+1\"");
 }

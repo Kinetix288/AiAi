@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Slice 3 checkpoint. 15 modules parsed. Slice 2 Windows TypeScript passed.
+Slice 4 checkpoint. 16 modules parsed. Slice 3 Windows TypeScript passed.
 
 ## Completed Slices
 
@@ -11,6 +11,7 @@ Slice 3 checkpoint. 15 modules parsed. Slice 2 Windows TypeScript passed.
 - 2026-12-20 03:26 CET — Slice 1 — Port conflict and safe recovery. Files: main.rs single_instance.rs ports.rs server.rs lib.rs src/App.tsx src/types.ts, PROGRESS_DIARY.md.
 - 2026-12-20 03:28 CET — Slice 2 — Health checks and redacted report export. Files: diagnostics.rs lib.rs Diagnostics.tsx src/App.tsx, PROGRESS_DIARY.md.
 - 2026-12-20 03:30 CET — Slice 3 — Live slots and generation cancellation. Files: telemetry.rs server.rs lib.rs src/App.tsx src/types.ts, PROGRESS_DIARY.md.
+- 2026-12-20 03:31 CET — Slice 4 — Benchmark filters, sorting, best runs and CSV. Files: benchmark.rs server.rs lib.rs src/App.tsx src/types.ts BenchmarkMatrix.tsx, PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -22,6 +23,7 @@ Slice 3 checkpoint. 15 modules parsed. Slice 2 Windows TypeScript passed.
 - The launcher no longer probes another process with the API key. Safe recovery builds a temporary profile with no adapters or speculation. The free port is persisted only on explicit switch.
 - Read-only checks use an allowlist of report fields, with a second secret masking pass. Warn below 10 GiB. Never show raw TOML parse errors.
 - Only the dashboard requests slots, with no overlapping polls. Tray idle management uses aggregate metrics and conservatively skips unload on unknown activity. Cancel drops the launcher-owned benchmark request. External clients retain cancellation control.
+- Keep the newest 100 rows plus each older winning run. Ties go to the latest. CSV exports the selected model and preset in newest-first order.
 
 ## Known Issues / Broken State
 
@@ -29,4 +31,4 @@ Windows CI pending. No local Windows deployment access.
 
 ## Next Exact Step
 
-Check Windows results then implement benchmark matrix and CSV.
+Verify matrix TypeScript, then implement persisted preset order and duplication.

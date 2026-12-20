@@ -1,3 +1,4 @@
+import { BenchmarkMatrix } from "./components/BenchmarkMatrix";
 import {CommandPalette,copyApi} from "./components/CommandPalette"
 import { Diagnostics } from "./components/Diagnostics";
 import {Preferences} from "./components/Preferences"
@@ -823,80 +824,7 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="flex-1 bg-[#0B0C0E] border border-[#262930] rounded-lg overflow-x-auto overflow-y-auto max-h-[250px]">
-                  {snap.benchmark_history.length === 0 ? (
-                    <div className="p-6 text-[14px] font-mono text-[#5C6370]">
-                      No benchmark runs recorded yet. Results are saved to
-                      E:\AIAI\cache\benchmarks.json.
-                    </div>
-                  ) : (
-                    <table className="w-full text-[13px] font-mono tabular-nums">
-                      <thead className="text-[#9AA1AE] bg-[#121316] border-b border-[#262930] sticky top-0">
-                        <tr>
-                          <th className="text-left px-3 py-2 font-semibold uppercase text-[11px] tracking-[0.06em]">
-                            Time
-                          </th>
-                          <th className="text-left px-3 py-2 font-semibold uppercase text-[11px] tracking-[0.06em]">
-                            Build
-                          </th>
-                          <th className="text-left px-3 py-2 font-semibold uppercase text-[11px] tracking-[0.06em]">
-                            Model / Preset
-                          </th>
-                          <th className="text-right px-3 py-2 font-semibold uppercase text-[11px] tracking-[0.06em]">
-                            Prefill
-                          </th>
-                          <th className="text-right px-3 py-2 font-semibold uppercase text-[11px] tracking-[0.06em]">
-                            Gen tok/s
-                          </th>
-                          <th className="text-right px-3 py-2 font-semibold uppercase text-[11px] tracking-[0.06em]">
-                            MTP
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {snap.benchmark_history.map((h, i) => (
-                          <tr
-                            key={`${h.timestamp}-${i}`}
-                            className="border-b border-[#1E2027] last:border-b-0 text-[#F2F4F8] hover:bg-[#16181D]"
-                          >
-                            <td className="px-3 py-2 text-[#9AA1AE] whitespace-nowrap">
-                              {h.timestamp.slice(5, 16)}
-                            </td>
-                            <td className="px-3 py-2 whitespace-nowrap text-[#9AA1AE]">
-                              {h.llama_build}
-                            </td>
-                            <td className="px-3 py-2 truncate max-w-[175px]">
-                              {h.model_id} / {h.preset}
-                            </td>
-                            <td className="px-3 py-2 text-right whitespace-nowrap text-[#9AA1AE]">
-                              {h.prefill_tps.toFixed(0)}
-                            </td>
-                            <td className="px-3 py-2 text-right whitespace-nowrap font-semibold">
-                              <span>{h.gen_tps.toFixed(1)}</span>
-                              {h.delta_gen_tps != null && (
-                                <span
-                                  className={`ml-2 px-1.5 py-0.5 rounded-lg text-[12px] font-semibold ${
-                                    h.delta_gen_tps >= 0
-                                      ? "bg-[#2ED573]/15 text-[#2ED573]"
-                                      : "bg-[#FF3B30]/15 text-[#FF6B63]"
-                                  }`}
-                                >
-                                  {h.delta_gen_tps >= 0 ? "+" : ""}
-                                  {h.delta_gen_tps.toFixed(1)}
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 text-right whitespace-nowrap text-[#9AA1AE]">
-                              {h.mtp_acceptance_pct != null
-                                ? `${h.mtp_acceptance_pct.toFixed(1)}%`
-                                : "—"}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
+                <BenchmarkMatrix snap={snap} error={handleError} />
               </section>
             </div>
           </div>

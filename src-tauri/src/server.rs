@@ -67,6 +67,7 @@ pub struct ServerSnapshot {
     pub last_benchmark: Option<BenchmarkResult>,
     pub benchmark_running: bool,
     pub benchmark_history: Vec<BenchmarkHistoryEntry>,
+    pub best_runs: Vec<usize>,
     pub hf_importing: bool,
     pub active_log_out: Option<String>,
     pub active_log_err: Option<String>,
@@ -324,7 +325,9 @@ impl ServerManager {
             rocm_updating: guard.rocm_updating,
             last_benchmark: guard.last_benchmark.clone(),
             benchmark_running: guard.benchmark_running,
-            benchmark_history: guard.benchmark_history.recent(10),
+            benchmark_history: guard.benchmark_history.recent(usize::MAX),
+            best_runs: guard.benchmark_history.best_indices().into_iter()
+                .map(|i| guard.benchmark_history.entries.len() - 1 - i).collect(),
             hf_importing: guard.hf_importing,
             active_log_out: guard
                 .last_log_pair
