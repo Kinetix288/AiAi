@@ -87,6 +87,31 @@ pub fn verify_zip_sha256(zip_path: &Path, expected_sha256: &str) -> Result<(), S
     }
 }
 
+/// Expand Windows short names even when the protected directory is not created yet.
+/// Resolve the nearest existing ancestor, then append only missing path components.
+fn resolve_protected_dir(path: &Path) -> io::Result<PathBuf> {
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(mut resolved) => {
+                for name in missing.into_iter().rev() {
+                    resolved.push(name);
+                }
+                return Ok(resolved);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) else {
+                    return Err(err);
+                };
+                missing.push(name);
+                ancestor = parent;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// Verifies that `install_dir` is the dedicated canonical `<portable_root>\llama-cpp-rocm`
 /// directory, is not a symlink/reparse point, and does not overlap any protected root.
 pub fn validate_install_dir(
@@ -153,14 +178,9 @@ pub fn validate_install_dir(
     }
 
     for &protected in protected_dirs {
-        let prot_key = if protected.exists() {
-            protected
-                .canonicalize()
-                .map(|p| PortablePaths::normalized_key(&p))
-                .unwrap_or_else(|_| PortablePaths::normalized_key(protected))
-        } else {
-            PortablePaths::normalized_key(protected)
-        };
+        let resolved = resolve_protected_dir(protected)
+            .map_err(|e| format!("Failed to resolve protected folder '{}': {e}", protected.display()))?;
+        let prot_key = PortablePaths::normalized_key(&resolved);
         let overlaps = expected_key == prot_key
             || expected_key.starts_with(&format!("{prot_key}\\"))
             || prot_key.starts_with(&format!("{expected_key}\\"))
@@ -507,6 +527,25 @@ mod tests {
         );
         assert!(!install_dir.exists());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_existing_parent_of_missing_protected_paths() {
+        let root = temp_dir("missing_protected");
+        let runtime = root.join("llama-cpp-rocm");
+        // Like an 8.3 alias on Windows CI, this spelling differs from the canonical root.
+        let alternate = root.join(".");
+        let nested = alternate.join("llama-cpp-rocm").join("data").join("models");
+        let sibling = alternate.join("llama-cpp-rocm-extra").join("models");
+        for installed in [false, true] {
+            if installed {
+                fs::create_dir_all(&runtime).unwrap();
+            }
+            assert!(validate_install_dir(&root, &runtime, &[&nested]).is_err());
+            assert!(validate_install_dir(&root, &runtime, &[&sibling]).is_ok());
+            assert!(!nested.exists() && !sibling.exists());
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
