@@ -44,18 +44,18 @@ export function LogsTab({
   }, [lines.length, autoScroll]);
 
   return (
-    <div className="h-full flex flex-col gap-4">
+    <div className="flex-1 min-h-[310px] flex flex-col gap-4">
       {/* Control Strip */}
-      <div className="bg-[#1A1C21] border border-[#262930] rounded-[3px] px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="bg-[#1A1C21] border border-[#262930] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex flex-wrap items-center gap-4 min-w-0">
           {/* Segmented Rocker Switch */}
-          <div className="inline-flex bg-[#0B0C0E] p-1 border border-[#262930] rounded-[3px]">
+          <div className="inline-flex bg-[#0B0C0E] p-1 border border-[#262930] rounded-lg">
             <button
               type="button"
               onClick={() => onChangeStream("err")}
-              className={`h-[34px] px-4 rounded-[2px] text-[13px] font-mono font-semibold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+              className={`h-[34px] px-4 rounded-lg text-[13px] font-mono font-semibold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
                 logStream === "err"
-                  ? "bg-[#FF4D1A] text-[#0B0C0E]"
+                  ? "bg-[var(--accent)] text-[#0B0C0E]"
                   : "text-[#9AA1AE] hover:text-[#F2F4F8]"
               }`}
             >
@@ -64,9 +64,9 @@ export function LogsTab({
             <button
               type="button"
               onClick={() => onChangeStream("out")}
-              className={`h-[34px] px-4 rounded-[2px] text-[13px] font-mono font-semibold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+              className={`h-[34px] px-4 rounded-lg text-[13px] font-mono font-semibold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
                 logStream === "out"
-                  ? "bg-[#FF4D1A] text-[#0B0C0E]"
+                  ? "bg-[var(--accent)] text-[#0B0C0E]"
                   : "text-[#9AA1AE] hover:text-[#F2F4F8]"
               }`}
             >
@@ -83,7 +83,7 @@ export function LogsTab({
           <button
             type="button"
             onClick={() => setAutoScroll((v) => !v)}
-            className={`h-[38px] px-3.5 rounded-[3px] border text-[13px] font-medium cursor-pointer transition-colors ${
+            className={`h-[38px] px-3.5 rounded-lg border text-[13px] font-medium cursor-pointer transition-colors ${
               autoScroll
                 ? "bg-[#2ED573]/15 border-[#2ED573]/50 text-[#2ED573]"
                 : "bg-[#121316] border-[#262930] text-[#9AA1AE] hover:border-[#343842] hover:text-[#F2F4F8]"
@@ -95,7 +95,7 @@ export function LogsTab({
           <button
             type="button"
             onClick={onClearView}
-            className="h-[38px] px-3.5 rounded-[3px] bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5 text-[#9AA1AE]" />
             Clear View
@@ -104,7 +104,7 @@ export function LogsTab({
           <button
             type="button"
             onClick={onOpenLogsFolder}
-            className="h-[38px] px-3.5 rounded-[3px] bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5 text-[#9AA1AE]" />
             Open Folder
@@ -113,7 +113,7 @@ export function LogsTab({
           <button
             type="button"
             onClick={onCopyDebugSummary}
-            className="h-[38px] px-3.5 rounded-[3px] bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
           >
             {copiedDebug ? (
               <>
@@ -131,7 +131,7 @@ export function LogsTab({
       </div>
 
       {/* Recessed Terminal Well */}
-      <div className="flex-1 min-h-0 bg-[#0B0C0E] border border-[#262930] rounded-[3px] overflow-y-auto p-4 font-mono text-[13px] leading-[1.6] select-text">
+      <div className="flex-1 min-h-0 bg-[#0B0C0E] border border-[#262930] rounded-lg overflow-y-auto p-4 font-mono text-[13px] leading-[1.6] select-text">
         {lines.length === 0 ? (
           <div className="text-[#5C6370] py-6">
             {logPath

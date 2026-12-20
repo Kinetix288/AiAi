@@ -8,12 +8,14 @@ export type ServerStateKind =
 export type StartupMode = "dashboard" | "auto_launch" | "dormant";
 
 export interface CrashInfo {
+  port_conflict: boolean;
   exit_code: number | null;
   message: string;
   stderr_tail: string[];
 }
 
 export interface DiscoveredModel {
+  mmproj:string|null; pinned:boolean; note:string;
   id: string;
   display_name: string;
   model_path: string;
@@ -78,6 +80,7 @@ export interface TelemetrySnapshot {
   prompt_tps: number | null;
   predicted_tps: number | null;
   kv_cache_usage_ratio: number | null;
+  slots: {id:number; state:string; processed:number|null; generated:number|null; reuse:number|null}[];
   active_slots: number;
   total_slots: number;
   tokens_predicted_total: number | null;
@@ -107,6 +110,25 @@ export interface LogTailChunk {
 
 export type VramFit = "comfortable" | "tight" | "needs_mmap";
 
+export type VramFitStatus = "fit" | "tight" | "overflow";
+
+export interface VramEstimate {
+  weights_mb: number;
+  mmproj_mb: number;
+  kv_cache_mb: number;
+  overhead_mb: number;
+  total_mb: number;
+  ceiling_mb: number;
+  headroom_mb: number;
+  status: VramFitStatus;
+  context_size: number;
+  ngl: number;
+  ctk: string;
+  ctv: string;
+  recommended_context: number | null;
+  advice: string | null;
+}
+
 export interface HfShardFile {
   path: string;
   filename: string;
@@ -129,6 +151,7 @@ export interface HfQuantEntry {
 }
 
 export interface HfRepoInspection {
+  mmproj_files:HfShardFile[];
   repo_id: string;
   quants: HfQuantEntry[];
   free_bytes: number;
@@ -156,6 +179,8 @@ export interface PresetProfileConfig {
 }
 
 export interface ModelProfileConfig {
+  preset_order: string[];
+  pinned:boolean; note:string;
   display_name: string;
   model_path: string;
   alias: string;
@@ -230,8 +255,10 @@ export interface ServerSnapshot {
   rocm_updating: boolean;
   last_benchmark: BenchmarkResult | null;
   benchmark_running: boolean;
+  best_runs: number[];
   benchmark_history: BenchmarkHistoryEntry[];
   hf_importing: boolean;
+  downloads: {id:number; slug:string; repo:string; status:string; error:string|null}[];
   active_log_out: string | null;
   active_log_err: string | null;
   last_status_note: string | null;

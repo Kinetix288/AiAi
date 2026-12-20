@@ -415,17 +415,28 @@ pub fn detect_chromium(override_path: &str) -> Option<PathBuf> {
 }
 
 /// Always opens `http://127.0.0.1:<port>` locally even when `host = "0.0.0.0"`.
+/// In `app_mode` (strict portable mode), validates and uses `E:\AIAI\cache\browser`
+/// and refuses to silently fall back to the default C: browser profile.
+/// When `app_mode` is false, delegates storage to the user's default system browser.
 pub fn open_web_ui(browser: &BrowserConfig, port: u16) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{}", port);
 
     if browser.app_mode {
-        if let Some(chromium) = detect_chromium(&browser.chromium_path) {
-            Command::new(&chromium)
-                .arg(format!("--app={}", url))
-                .spawn()
-                .map_err(|e| format!("Failed to launch {}: {}", chromium.display(), e))?;
-            return Ok(());
-        }
+        let portable = crate::paths::PortablePaths::from_root(PathBuf::from(r"E:\AIAI"));
+        let profile_dir = portable.root.join("cache").join("browser");
+        portable.check_write(&profile_dir)?;
+        let chromium = detect_chromium(&browser.chromium_path).ok_or_else(|| {
+            "App mode requires a Chromium browser (Edge/Chrome/Brave) to isolate profile data under E:\\AIAI\\cache\\browser."
+                .to_string()
+        })?;
+        std::fs::create_dir_all(&profile_dir)
+            .map_err(|e| format!("Failed to create portable browser profile: {}", e))?;
+        Command::new(&chromium)
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg(format!("--app={}", url))
+            .spawn()
+            .map_err(|e| format!("Failed to launch {}: {}", chromium.display(), e))?;
+        return Ok(());
     }
 
     open_target_in_shell(&url)

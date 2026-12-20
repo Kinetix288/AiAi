@@ -21,7 +21,7 @@ export function VramMeter({ vram, isActive }: VramMeterProps) {
   const adapterLabel = (vram?.adapter_name || "AMD Radeon RX 7900 XT").toUpperCase();
 
   return (
-    <section className="bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-5">
+    <section className="bg-[#0B0C0E] border border-[#262930] rounded-lg p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] truncate">
@@ -69,14 +69,14 @@ export function VramMeter({ vram, isActive }: VramMeterProps) {
             } else if (seg <= 18) {
               colorClass = "bg-[#FFB020] border-[#FFB020]";
             } else {
-              colorClass = "bg-[#FF4D1A] border-[#FF4D1A]";
+              colorClass = "bg-[var(--accent)] border-[var(--accent)]";
             }
           }
           return (
             <div
               key={seg}
               title={`Segment ${seg} (${((seg / SEGMENTS) * totalGiB).toFixed(1)} GiB)`}
-              className={`h-7 rounded-[2px] border transition-colors duration-300 ${colorClass}`}
+              className={`h-7 rounded-lg border transition-colors duration-300 ${colorClass}`}
             />
           );
         })}

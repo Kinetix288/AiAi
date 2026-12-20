@@ -1,11 +1,11 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
+#[cfg(test)]
+use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -17,73 +17,164 @@ pub struct RocmUpdateProgress {
     pub message: String,
 }
 
-/// Download a release `.zip` to `dest_path` with streaming progress callbacks.
+/// Download a release `.zip` to `dest_path`, verify its trusted SHA-256 before
+/// finalizing, and invalidate bad staging files on mismatch.
 pub async fn download_zip_with_progress<F>(
     url: &str,
     dest_path: &Path,
+    expected_sha256: &str,
+    opts: &crate::config::Downloads,
     mut on_progress: F,
 ) -> Result<(), String>
 where
-    F: FnMut(Option<u8>, u64, Option<u64>),
+    F: FnMut(Option<u8>, u64, Option<u64>, f64, usize),
 {
+    let expected = crate::updates::parse_sha256_digest(expected_sha256)
+        .ok_or_else(|| "Missing or invalid trusted release SHA-256 digest".to_string())?;
+
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create updates cache dir: {}", e))?;
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent("AIAI-Launcher/0.1.0")
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Download request failed: {}", e))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Download failed with HTTP {}", resp.status()));
-    }
-
-    let total = resp.content_length();
     let tmp_path = dest_path.with_extension("zip.part");
-    let mut file = File::create(&tmp_path)
-        .map_err(|e| format!("Failed to create {}: {}", tmp_path.display(), e))?;
+    let (_keep, rx) = tokio::sync::watch::channel(false);
+    crate::fast_download::fetch(url, &tmp_path, &expected, opts, rx, |done, total, speed, n| {
+        on_progress(
+            Some((done.saturating_mul(100) / total) as u8),
+            done,
+            Some(total),
+            speed,
+            n,
+        )
+    })
+    .await?;
 
-    let mut downloaded: u64 = 0;
-    let mut last_reported_pct: Option<u8> = None;
-    let mut stream = resp.bytes_stream();
-
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("Download stream error: {}", e))?;
-        file.write_all(&chunk)
-            .map_err(|e| format!("Failed writing download chunk: {}", e))?;
-        downloaded += chunk.len() as u64;
-
-        let pct = total.map(|t| {
-            if t == 0 {
-                100
-            } else {
-                ((downloaded.saturating_mul(100)) / t).min(100) as u8
-            }
-        });
-
-        if pct != last_reported_pct {
-            last_reported_pct = pct;
-            on_progress(pct, downloaded, total);
+    let verify_path = tmp_path.clone();
+    let expected_clone = expected.clone();
+    let verify_res = tokio::task::spawn_blocking(move || verify_zip_sha256(&verify_path, &expected_clone))
+        .await
+        .map_err(|e| format!("SHA-256 verification task panicked: {}", e))?;
+    if let Err(err) = verify_res {
+        let cleanup_errs = crate::fast_download::remove_staging_files(&tmp_path);
+        if cleanup_errs.is_empty() {
+            return Err(err);
         }
+        return Err(format!("{err} (cleanup failed: {})", cleanup_errs.join("; ")));
     }
-
-    file.flush()
-        .map_err(|e| format!("Failed flushing downloaded file: {}", e))?;
-    drop(file);
 
     fs::rename(&tmp_path, dest_path)
         .map_err(|e| format!("Failed finalizing zip {}: {}", dest_path.display(), e))?;
 
     Ok(())
+}
+
+/// Verifies a downloaded archive against a trusted 64-hex SHA-256 digest.
+pub fn verify_zip_sha256(zip_path: &Path, expected_sha256: &str) -> Result<(), String> {
+    let expected = crate::updates::parse_sha256_digest(expected_sha256)
+        .ok_or_else(|| "Missing or invalid trusted release SHA-256 digest".to_string())?;
+    let actual = crate::updates::compute_sha256_streaming(zip_path)
+        .map_err(|e| format!("Failed hashing {}: {}", zip_path.display(), e))?;
+    if actual.eq_ignore_ascii_case(&expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "SHA-256 mismatch for {}: expected {}, got {}",
+            zip_path.display(),
+            expected,
+            actual
+        ))
+    }
+}
+
+/// Verifies that `install_dir` is the dedicated canonical `<portable_root>\llama-cpp-rocm`
+/// directory, is not a symlink/reparse point, and does not overlap any protected root.
+pub fn validate_install_dir(
+    portable_root: &Path,
+    install_dir: &Path,
+    protected_dirs: &[&Path],
+) -> Result<PathBuf, String> {
+    use crate::paths::PortablePaths;
+
+    if install_dir
+        .components()
+        .any(|c| c == Component::ParentDir)
+    {
+        return Err("Runtime install directory must not contain '..'".into());
+    }
+
+    let Some(name) = install_dir.file_name().and_then(|n| n.to_str()) else {
+        return Err("Runtime install directory has an invalid name".into());
+    };
+    if !name.eq_ignore_ascii_case(PortablePaths::RUNTIME_DIR_NAME) {
+        return Err(format!(
+            "Refusing to replace non-dedicated runtime folder '{}' (expected '{}')",
+            install_dir.display(),
+            PortablePaths::RUNTIME_DIR_NAME
+        ));
+    }
+
+    let root_canon = portable_root
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize portable root: {}", e))?;
+    let expected_install = root_canon.join(PortablePaths::RUNTIME_DIR_NAME);
+
+    let root_key = PortablePaths::normalized_key(&root_canon);
+    let expected_key = PortablePaths::normalized_key(&expected_install);
+
+    let install_parent = install_dir
+        .parent()
+        .ok_or_else(|| "Runtime install directory must live inside portable root".to_string())?;
+    let parent_canon = install_parent
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve runtime parent directory: {}", e))?;
+    if PortablePaths::normalized_key(&parent_canon) != root_key {
+        return Err("Runtime install directory must be a direct child of the portable root".into());
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(install_dir) {
+        if PortablePaths::is_link_or_reparse(install_dir) {
+            return Err("Runtime install directory must not be a symlink or junction".into());
+        }
+        if !meta.is_dir() {
+            return Err("Runtime install path exists and is not a directory".into());
+        }
+        let canon = install_dir
+            .canonicalize()
+            .map_err(|e| format!("Failed to canonicalize runtime directory: {}", e))?;
+        if PortablePaths::normalized_key(&canon) != expected_key {
+            return Err("Runtime install directory resolves outside dedicated runtime path".into());
+        }
+    }
+
+    let bak_dir = backup_dir_for(&expected_install);
+    if PortablePaths::is_link_or_reparse(&bak_dir) {
+        return Err("Runtime backup path must not be a symlink or junction".into());
+    }
+
+    for &protected in protected_dirs {
+        let prot_key = if protected.exists() {
+            protected
+                .canonicalize()
+                .map(|p| PortablePaths::normalized_key(&p))
+                .unwrap_or_else(|_| PortablePaths::normalized_key(protected))
+        } else {
+            PortablePaths::normalized_key(protected)
+        };
+        let overlaps = expected_key == prot_key
+            || expected_key.starts_with(&format!("{prot_key}\\"))
+            || prot_key.starts_with(&format!("{expected_key}\\"))
+            || expected_key.starts_with(&format!("{prot_key}/"))
+            || prot_key.starts_with(&format!("{expected_key}/"));
+        if overlaps {
+            return Err(format!(
+                "Runtime install directory overlaps protected folder '{}'",
+                protected.display()
+            ));
+        }
+    }
+
+    Ok(expected_install)
 }
 
 /// Extract a `.zip` archive into `dest_dir`, auto-flattening if all entries share
@@ -206,11 +297,12 @@ pub fn verify_rocm0_device(install_dir: &Path) -> Result<(), String> {
 }
 
 /// Atomic swap + extract + verify + automatic rollback on any failure.
-/// 1. Cleans any stale `.bak`
-/// 2. Renames `install_dir` -> `install_dir.bak`
-/// 3. Extracts `zip_path` into `install_dir`
-/// 4. Calls `verifier(install_dir)` (e.g. `verify_rocm0_device`)
-/// 5. Deletes `.bak` ONLY on success; restores `.bak` -> `install_dir` on any error.
+/// 1. Validates `install_dir` is the dedicated `llama-cpp-rocm` folder and not a link/junction
+/// 2. Stops for manual recovery if a `.bak` already exists (never deletes sole rollback copy)
+/// 3. Renames `install_dir` -> `install_dir.bak`
+/// 4. Extracts `zip_path` into `install_dir`
+/// 5. Calls `verifier(install_dir)` (e.g. `verify_rocm0_device`)
+/// 6. Deletes `.bak` ONLY on verified success; restores `.bak` -> `install_dir` on any error.
 pub fn apply_update_with_verifier<F>(
     install_dir: &Path,
     zip_path: &Path,
@@ -219,15 +311,49 @@ pub fn apply_update_with_verifier<F>(
 where
     F: FnOnce(&Path) -> Result<(), String>,
 {
-    let bak_dir = backup_dir_for(install_dir);
+    use crate::paths::PortablePaths;
 
-    // Clean any stale .bak first
-    if bak_dir.exists() {
-        fs::remove_dir_all(&bak_dir)
-            .map_err(|e| format!("Failed to remove stale backup {}: {}", bak_dir.display(), e))?;
+    if install_dir
+        .components()
+        .any(|c| c == Component::ParentDir)
+    {
+        return Err("Refusing to update runtime path containing '..'".into());
+    }
+    let Some(dir_name) = install_dir.file_name().and_then(|n| n.to_str()) else {
+        return Err("Refusing to update runtime path without a valid directory name".into());
+    };
+    if !dir_name.eq_ignore_ascii_case(PortablePaths::RUNTIME_DIR_NAME) {
+        return Err(format!(
+            "Refusing to replace non-dedicated runtime folder '{}' (expected '{}')",
+            install_dir.display(),
+            PortablePaths::RUNTIME_DIR_NAME
+        ));
     }
 
-    let had_existing = install_dir.exists();
+    let bak_dir = backup_dir_for(install_dir);
+
+    // Never delete a pre-existing backup: it may be the sole good rollback copy
+    // left behind by an interrupted update.
+    if fs::symlink_metadata(&bak_dir).is_ok() {
+        return Err(format!(
+            "Existing backup detected at {}. Recover or inspect it before retrying the update.",
+            bak_dir.display()
+        ));
+    }
+
+    let had_existing = match fs::symlink_metadata(install_dir) {
+        Ok(meta) => {
+            if PortablePaths::is_link_or_reparse(install_dir) {
+                return Err("Refusing to replace symlink or junction runtime directory".into());
+            }
+            if !meta.is_dir() {
+                return Err("Runtime install path exists and is not a directory".into());
+            }
+            true
+        }
+        Err(_) => false,
+    };
+
     if had_existing {
         fs::rename(install_dir, &bak_dir).map_err(|e| {
             format!(
@@ -254,15 +380,12 @@ where
         }
         Err(err) => {
             // Automatic rollback
-            if install_dir.exists() {
+            if install_dir.exists() && !PortablePaths::is_link_or_reparse(install_dir) {
                 let _ = fs::remove_dir_all(install_dir);
             }
             if had_existing && bak_dir.exists() {
                 if let Err(restore_err) = fs::rename(&bak_dir, install_dir) {
-                    return Err(format!(
-                        "{} (AND rollback failed: {})",
-                        err, restore_err
-                    ));
+                    return Err(format!("{} (AND rollback failed: {})", err, restore_err));
                 }
             }
             Err(format!("Update failed and rolled back cleanly: {}", err))
@@ -359,6 +482,74 @@ mod tests {
             "original build must be restored intact"
         );
         assert!(!backup_dir_for(&install_dir).exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refuses_to_overwrite_existing_backup_after_interruption() {
+        let root = temp_dir("existing_bak");
+        let install_dir = root.join("llama-cpp-rocm");
+        let bak_dir = backup_dir_for(&install_dir);
+        fs::create_dir_all(&bak_dir).unwrap();
+        fs::write(bak_dir.join("llama-server.exe"), b"sole-good-copy").unwrap();
+
+        let zip_path = root.join("update.zip");
+        make_test_zip(&zip_path, None, "new-build");
+
+        let res = apply_update_with_verifier(&install_dir, &zip_path, |_| Ok(()));
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("Existing backup detected"));
+        assert_eq!(
+            fs::read_to_string(bak_dir.join("llama-server.exe")).unwrap(),
+            "sole-good-copy",
+            "existing backup must never be deleted on retry"
+        );
+        assert!(!install_dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_shared_or_non_dedicated_runtime_dir() {
+        let root = temp_dir("shared_root");
+        let models_dir = root.join("models");
+        let sentinel = models_dir.join("keep-me.gguf");
+        fs::create_dir_all(&models_dir).unwrap();
+        fs::write(&sentinel, b"important-model-data").unwrap();
+
+        let zip_path = root.join("update.zip");
+        make_test_zip(&zip_path, None, "new-build");
+
+        let res = apply_update_with_verifier(&models_dir, &zip_path, |_| Ok(()));
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "important-model-data");
+
+        let val_res = validate_install_dir(&root, &models_dir, &[models_dir.as_path()]);
+        assert!(val_res.is_err());
+
+        let dedicated = root.join("llama-cpp-rocm");
+        fs::create_dir_all(&dedicated).unwrap();
+        let nested_models = dedicated.join("models");
+        assert!(validate_install_dir(&root, &dedicated, &[nested_models.as_path()]).is_err());
+        assert!(validate_install_dir(&root, &dedicated, &[models_dir.as_path()]).is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_zip_sha256_fails_closed_on_mismatch() {
+        let root = temp_dir("sha256");
+        let zip_path = root.join("release.zip");
+        make_test_zip(&zip_path, None, "payload");
+
+        let good_sha = crate::updates::compute_sha256_streaming(&zip_path).unwrap();
+        assert!(verify_zip_sha256(&zip_path, &good_sha).is_ok());
+
+        let wrong_sha = "0".repeat(64);
+        assert!(verify_zip_sha256(&zip_path, &wrong_sha).is_err());
+        assert!(verify_zip_sha256(&zip_path, "").is_err());
+        assert!(verify_zip_sha256(&zip_path, "not-a-hash").is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

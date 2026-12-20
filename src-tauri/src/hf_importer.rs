@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::StatusCode;
+
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -51,6 +49,7 @@ pub struct HfQuantEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HfRepoInspection {
     pub repo_id: String,
+    pub mmproj_files: Vec<HfShardFile>,
     pub quants: Vec<HfQuantEntry>,
     pub free_bytes: u64,
     pub required_multiplier: f64,
@@ -125,7 +124,10 @@ pub fn parse_hf_repo_input(raw: &str) -> Result<String, String> {
     };
 
     if !is_safe(owner) || !is_safe(repo) {
-        return Err(format!("Invalid Hugging Face repo identifier: {}/{}", owner, repo));
+        return Err(format!(
+            "Invalid Hugging Face repo identifier: {}/{}",
+            owner, repo
+        ));
     }
 
     Ok(format!("{}/{}", owner, repo))
@@ -138,24 +140,20 @@ pub fn classify_vram_fit(total_bytes: u64) -> (VramFit, &'static str) {
     } else if total_bytes <= 20 * GIB {
         (VramFit::Tight, "Tight / Use Q8 KV (16–20 GiB)")
     } else {
-        (
-            VramFit::NeedsMmap,
-            "Needs mmap / Partial Offload (>20 GiB)",
-        )
+        (VramFit::NeedsMmap, "Needs mmap / Partial Offload (>20 GiB)")
     }
 }
 
 /// Extracts and validates only the final file basename component from an HF repo path.
 pub fn sanitize_basename(entry_path: &str) -> Result<String, String> {
     let normalized = entry_path.replace('\\', "/");
-    let base = normalized
-        .rsplit('/')
-        .next()
-        .unwrap_or(&normalized)
-        .trim();
+    let base = normalized.rsplit('/').next().unwrap_or(&normalized).trim();
 
     if base.is_empty() || base == "." || base == ".." {
-        return Err(format!("Unsafe filename in Hugging Face entry: {}", entry_path));
+        return Err(format!(
+            "Unsafe filename in Hugging Face entry: {}",
+            entry_path
+        ));
     }
     if base.contains('/') || base.contains('\\') || base.contains('\0') {
         return Err(format!("Invalid filename characters in: {}", entry_path));
@@ -223,9 +221,10 @@ fn slugify(input: &str) -> String {
 }
 
 fn extract_quant_label(stem: &str) -> String {
-    let quant_re =
-        Regex::new(r"(?i)((?:UD-)?(?:IQ\d_[A-Z0-9_]+|Q\d_[A-Z0-9_]+|Q\d_K|BF16|F16|F32|MXFP4|NVFP4))")
-            .unwrap();
+    let quant_re = Regex::new(
+        r"(?i)((?:UD-)?(?:IQ\d_[A-Z0-9_]+|Q\d_[A-Z0-9_]+|Q\d_K|BF16|F16|F32|MXFP4|NVFP4))",
+    )
+    .unwrap();
     if let Some(m) = quant_re.find(stem) {
         m.as_str().to_uppercase()
     } else {
@@ -360,7 +359,11 @@ pub fn group_hf_tree_entries(repo_id: &str, entries: &[HfTreeEntry]) -> Vec<HfQu
         });
     }
 
-    quants.sort_by(|a, b| a.total_bytes.cmp(&b.total_bytes).then_with(|| a.display_name.cmp(&b.display_name)));
+    quants.sort_by(|a, b| {
+        a.total_bytes
+            .cmp(&b.total_bytes)
+            .then_with(|| a.display_name.cmp(&b.display_name))
+    });
     quants
 }
 
@@ -384,7 +387,11 @@ pub fn check_disk_space_requirement(
 }
 
 /// Queries Hugging Face `/api/models/{repo}/tree/main?recursive=true` and attaches `E:\` free disk space.
-pub async fn inspect_hf_repo(raw_input: &str, models_dir: &Path) -> Result<HfRepoInspection, String> {
+pub async fn inspect_hf_repo(
+    raw_input: &str,
+    models_dir: &Path,
+    token: &str,
+) -> Result<HfRepoInspection, String> {
     let repo_id = parse_hf_repo_input(raw_input)?;
     let url = format!(
         "https://huggingface.co/api/models/{}/tree/main?recursive=true",
@@ -397,8 +404,7 @@ pub async fn inspect_hf_repo(raw_input: &str, models_dir: &Path) -> Result<HfRep
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
 
-    let resp = client
-        .get(&url)
+    let resp = authenticated(&client, &url, token)
         .send()
         .await
         .map_err(|e| format!("Hugging Face request failed: {}", e))?;
@@ -426,8 +432,9 @@ pub async fn inspect_hf_repo(raw_input: &str, models_dir: &Path) -> Result<HfRep
         .unwrap_or(0);
 
     Ok(HfRepoInspection {
-        repo_id,
+        repo_id: repo_id.clone(),
         quants,
+        mmproj_files: projectors(&repo_id, &entries),
         free_bytes,
         required_multiplier: REQUIRED_SPACE_MULTIPLIER,
     })
@@ -442,15 +449,30 @@ pub fn finalize_and_verify_part(
     expected_sha256: Option<&str>,
     hash_cache_path: &Path,
 ) -> Result<String, String> {
+    finalize_and_verify_part_with_cancel(part_path, final_path, expected_sha256, hash_cache_path, || false)
+}
+
+pub fn finalize_and_verify_part_with_cancel(
+    part_path: &Path,
+    final_path: &Path,
+    expected_sha256: Option<&str>,
+    hash_cache_path: &Path,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<String, String> {
     let computed = updates::compute_sha256_streaming(part_path)
         .map_err(|e| format!("SHA-256 read failed for {}: {}", part_path.display(), e))?;
 
     if let Some(expected) = expected_sha256 {
         let exp = expected.trim();
         if !exp.is_empty() && !computed.eq_ignore_ascii_case(exp) {
-            let _ = fs::remove_file(part_path);
+            let cleanup_errs = crate::fast_download::remove_staging_files(part_path);
+            let status = if cleanup_errs.is_empty() {
+                "Corrupt .part file removed.".to_string()
+            } else {
+                format!("Cleanup failed: {}", cleanup_errs.join("; "))
+            };
             return Err(format!(
-                "SHA-256 mismatch for {} (expected {}, got {}). Corrupt .part file removed.",
+                "SHA-256 mismatch for {} (expected {}, got {}). {status}",
                 final_path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -461,9 +483,10 @@ pub fn finalize_and_verify_part(
         }
     }
 
-    if final_path.exists() {
-        let _ = fs::remove_file(final_path);
+    if is_cancelled() {
+        return Err("Cancelled".into());
     }
+
     fs::rename(part_path, final_path).map_err(|e| {
         format!(
             "Failed to rename {} to {}: {}",
@@ -513,208 +536,159 @@ pub fn bytes_already_on_disk(dest_dir: &Path, shards: &[HfShardFile]) -> u64 {
     sum
 }
 
-/// Downloads a single shard to `<dest_dir>/<basename>.part` with HTTP `Range` resume,
-/// immediate cancellation, throttled progress callbacks, and SHA-256 verification.
-#[allow(clippy::too_many_arguments)]
-pub async fn download_shard_resumable<F>(
-    client: &reqwest::Client,
-    dest_dir: &Path,
-    shard: &HfShardFile,
-    hash_cache_path: &Path,
-    cancel_rx: &mut watch::Receiver<bool>,
-    mut on_progress: F,
-) -> Result<(), String>
-where
-    F: FnMut(u64, f64, &str),
-{
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed to create {}: {}", dest_dir.display(), e))?;
-
-    let safe_name = sanitize_basename(&shard.filename)?;
-    let final_path = dest_dir.join(&safe_name);
-    let part_path = dest_dir.join(format!("{}.part", safe_name));
-
-    // If final .gguf already exists with expected size, verify hash cache / SHA-256 and skip
-    if final_path.is_file() {
-        let meta_size = fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
-        if shard.size == 0 || meta_size == shard.size {
-            if let Some(ref exp) = shard.sha256_oid {
-                let fp_clone = final_path.clone();
-                let exp_clone = exp.clone();
-                let cache_clone = hash_cache_path.to_path_buf();
-                let already_ok = tokio::task::spawn_blocking(move || {
-                    if let Ok((sz, mtime)) = updates::file_size_and_mtime(&fp_clone) {
-                        let cache = FileHashCache::load(&cache_clone);
-                        let key = updates::canonical_key(&fp_clone);
-                        if let Some(entry) = cache.entries.get(&key) {
-                            if entry.size == sz
-                                && entry.mtime_secs == mtime
-                                && entry.sha256.eq_ignore_ascii_case(&exp_clone)
-                            {
-                                return true;
-                            }
-                        }
-                    }
-                    updates::compute_sha256_streaming(&fp_clone)
-                        .map(|h| h.eq_ignore_ascii_case(&exp_clone))
-                        .unwrap_or(false)
-                })
-                .await
-                .unwrap_or(false);
-
-                if already_ok {
-                    on_progress(meta_size, 0.0, "already_verified");
-                    return Ok(());
-                }
-                let _ = fs::remove_file(&final_path);
-            } else {
-                on_progress(meta_size, 0.0, "already_present");
-                return Ok(());
-            }
-        }
-    }
-
-    let mut part_len: u64 = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-
-    // Edge-case guard 1a: if .part already matches expected size, skip straight to SHA-256 check
-    if shard.size > 0 && part_len == shard.size {
-        on_progress(part_len, 0.0, "verifying");
-        let p_clone = part_path.clone();
-        let f_clone = final_path.clone();
-        let exp = shard.sha256_oid.clone();
-        let hc = hash_cache_path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            finalize_and_verify_part(&p_clone, &f_clone, exp.as_deref(), &hc)
-        })
-        .await
-        .map_err(|e| format!("Verification task panicked: {}", e))??;
-        return Ok(());
-    }
-
-    // Edge-case guard 1b: oversized .part cannot be resumed safely — truncate to 0
-    if shard.size > 0 && part_len > shard.size {
-        let _ = File::create(&part_path);
-        part_len = 0;
-    }
-
-    let mut resp = {
-        let mut req = client.get(&shard.download_url);
-        if part_len > 0 {
-            req = req.header(reqwest::header::RANGE, format!("bytes={}-", part_len));
-        }
-        req.send()
-            .await
-            .map_err(|e| format!("Download request failed for {}: {}", safe_name, e))?
-    };
-
-    // Edge-case guard 1c/1d: handle 200 OK (server ignored Range) and 416 (Range Not Satisfiable)
-    let mut append = false;
-    if part_len > 0 {
-        match resp.status() {
-            StatusCode::PARTIAL_CONTENT => {
-                append = true;
-            }
-            StatusCode::OK => {
-                // Server ignored Range header — truncate .part and restart from byte 0
-                part_len = 0;
-                append = false;
-            }
-            StatusCode::RANGE_NOT_SATISFIABLE => {
-                // Truncate .part and re-issue fresh GET from byte 0 without Range header
-                let _ = File::create(&part_path);
-                part_len = 0;
-                append = false;
-                resp = client
-                    .get(&shard.download_url)
-                    .send()
-                    .await
-                    .map_err(|e| format!("Restart download failed for {}: {}", safe_name, e))?;
-            }
-            other => {
-                return Err(format!("Download failed for {} (HTTP {})", safe_name, other));
-            }
-        }
-    }
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Download failed for {} (HTTP {})",
-            safe_name,
-            resp.status()
-        ));
-    }
-
-    let mut file = if append {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)
-            .map_err(|e| format!("Failed opening {} for resume: {}", part_path.display(), e))?
+pub fn authenticated(client: &reqwest::Client, url: &str, token: &str) -> reqwest::RequestBuilder {
+    let r = client.get(url);
+    if url.starts_with("https://huggingface.co/") && !token.trim().is_empty() {
+        r.bearer_auth(token.trim())
     } else {
-        File::create(&part_path)
-            .map_err(|e| format!("Failed creating {}: {}", part_path.display(), e))?
-    };
-
-    let mut downloaded = part_len;
-    let started_bytes = part_len;
-    let started_at = Instant::now();
-    let mut last_emit = Instant::now();
-    let mut stream = resp.bytes_stream();
-
-    on_progress(downloaded, 0.0, "downloading");
-
-    loop {
-        if *cancel_rx.borrow() {
-            let _ = file.flush();
-            return Err("Import cancelled".to_string());
-        }
-
-        let next_chunk = tokio::select! {
-            chunk = stream.next() => chunk,
-            _ = cancel_rx.changed() => {
-                if *cancel_rx.borrow() {
-                    let _ = file.flush();
-                    return Err("Import cancelled".to_string());
-                }
-                continue;
-            }
-        };
-
-        let Some(chunk_res) = next_chunk else {
-            break;
-        };
-
-        let chunk = chunk_res.map_err(|e| format!("Download stream error: {}", e))?;
-        file.write_all(&chunk)
-            .map_err(|e| format!("Failed writing chunk to {}: {}", part_path.display(), e))?;
-        downloaded += chunk.len() as u64;
-
-        if last_emit.elapsed() >= Duration::from_millis(250) {
-            let elapsed_secs = started_at.elapsed().as_secs_f64().max(0.05);
-            let speed_mbps =
-                ((downloaded.saturating_sub(started_bytes)) as f64 / (1024.0 * 1024.0))
-                    / elapsed_secs;
-            on_progress(downloaded, speed_mbps, "downloading");
-            last_emit = Instant::now();
-        }
+        r
     }
-
-    file.flush()
-        .map_err(|e| format!("Failed flushing {}: {}", part_path.display(), e))?;
-    drop(file);
-
-    on_progress(downloaded, 0.0, "verifying");
-
-    let p_clone = part_path.clone();
-    let f_clone = final_path.clone();
-    let exp = shard.sha256_oid.clone();
-    let hc = hash_cache_path.to_path_buf();
+}
+fn projectors(repo: &str, entries: &[HfTreeEntry]) -> Vec<HfShardFile> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            let name = sanitize_basename(&e.path).ok()?;
+            let lower = name.to_lowercase();
+            (lower.starts_with("mmproj") && lower.ends_with(".gguf")).then(|| HfShardFile {
+                path: e.path.clone(),
+                filename: name,
+                size: e
+                    .lfs
+                    .as_ref()
+                    .map(|l| l.size)
+                    .or(e.size)
+                    .unwrap_or_default(),
+                sha256_oid: e.lfs.as_ref().map(|l| l.oid.clone()),
+                download_url: build_hf_download_url(repo, &e.path),
+            })
+        })
+        .collect()
+}
+fn search_url(q: &str, sort: &str, author: &str) -> reqwest::Url {
+    let mut url = reqwest::Url::parse("https://huggingface.co/api/models").unwrap();
+    let sort = match sort {
+        "likes" => "likes",
+        "recent" => "lastModified",
+        "trending" => "trendingScore",
+        _ => "downloads",
+    };
+    url.query_pairs_mut().extend_pairs([
+        ("search", q),
+        ("filter", "gguf"),
+        ("sort", sort),
+        ("direction", "-1"),
+        ("limit", "25"),
+    ]);
+    if !author.trim().is_empty() {
+        url.query_pairs_mut().append_pair("author", author.trim());
+    }
+    url
+}
+#[derive(Serialize, Deserialize)]
+pub struct Hit {
+    pub id: String,
+    #[serde(default)]
+    downloads: u64,
+    #[serde(default)]
+    likes: u64,
+    #[serde(rename = "lastModified")]
+    modified: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+#[tauri::command]
+pub async fn search_hf(
+    mgr: tauri::State<'_, std::sync::Arc<crate::server::ServerManager>>,
+    query: String,
+    sort: String,
+    author: String,
+) -> Result<Vec<Hit>, String> {
+    let url = search_url(&query, &sort, &author);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    authenticated(
+        &client,
+        url.as_str(),
+        &mgr.config_clone().downloads.hf_token,
+    )
+    .send()
+    .await
+    .map_err(|e| e.to_string())?
+    .error_for_status()
+    .map_err(|e| e.to_string())?
+    .json()
+    .await
+    .map_err(|e| e.to_string())
+}
+#[test]
+fn search_and_vision() {
+    let url = search_url("a & b", "recent", "foo");
+    assert!(url.as_str().contains("a+%26+b"));
+    assert!(url.as_str().contains("sort=lastModified"));
+    let hits: Vec<Hit> = serde_json::from_str(r#"[{"id":"a/b","likes":3}]"#).unwrap();
+    assert_eq!(hits[0].likes, 3);
+    let entries = serde_json::from_str::<Vec<HfTreeEntry>>(
+        r#"[{"path":"x/mmproj-a.gguf"},{"path":"x/other.gguf"}]"#,
+    )
+    .unwrap();
+    assert_eq!(projectors("a/b", &entries).len(), 1);
+}
+pub async fn hash(path: &Path) -> Result<String, String> {
+    let p = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        finalize_and_verify_part(&p_clone, &f_clone, exp.as_deref(), &hc)
+        updates::compute_sha256_streaming(&p).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("SHA-256 verification task panicked: {}", e))??;
-
+    .map_err(|e| e.to_string())?
+}
+pub async fn download_shard_resumable(
+    opts: &crate::config::Downloads,
+    dir: &Path,
+    shard: &HfShardFile,
+    cache: &Path,
+    cancel: &mut watch::Receiver<bool>,
+    mut report: impl FnMut(u64, f64, &str, usize),
+) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let target = dir.join(&shard.filename);
+    let part = dir.join(format!("{}.part", shard.filename));
+    let oid = shard
+        .sha256_oid
+        .clone()
+        .filter(|v| v.len() == 64)
+        .ok_or("Missing SHA-256 for shard")?;
+    if target.exists() {
+        if !hash(&target).await?.eq_ignore_ascii_case(&oid) {
+            return Err("Existing file differs. Use Update Now or a new folder.".into());
+        }
+        report(shard.size, 0., "already_verified", 0);
+        return Ok(());
+    }
+    crate::fast_download::fetch(
+        &shard.download_url,
+        &part,
+        &oid,
+        opts,
+        cancel.clone(),
+        |done, _, rate, n| report(done, rate, "downloading", n),
+    )
+    .await?;
+    if *cancel.borrow() {
+        return Err("Cancelled".into());
+    }
+    report(shard.size, 0., "verifying", 0);
+    let cache = cache.to_owned();
+    let cancel_check = cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        finalize_and_verify_part_with_cancel(&part, &target, Some(&oid), &cache, || {
+            *cancel_check.borrow()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(())
 }
 
@@ -759,6 +733,9 @@ pub fn build_imported_model_config(
     );
 
     ModelConfig {
+        preset_order: Vec::new(),
+        pinned: false,
+        note: String::new(),
         display_name: quant.display_name.clone(),
         model_path: primary_gguf_path.to_string_lossy().into_owned(),
         alias: slug.to_string(),
@@ -880,7 +857,10 @@ mod tests {
         assert_eq!(sharded.shard_count, 2);
         assert_eq!(sharded.expected_shards, 2);
         assert_eq!(sharded.total_bytes, 22 * GIB);
-        assert_eq!(sharded.shards[0].filename, "Model-IQ3_XXS-00001-of-00002.gguf");
+        assert_eq!(
+            sharded.shards[0].filename,
+            "Model-IQ3_XXS-00001-of-00002.gguf"
+        );
         assert_eq!(
             sharded.shards[0].download_url,
             "https://huggingface.co/org/repo/resolve/main/IQ3_XXS/Model-IQ3_XXS-00001-of-00002.gguf"
@@ -909,18 +889,16 @@ mod tests {
         fs::write(&part_ok, b"valid model bytes").unwrap();
         let expected_sha = updates::compute_sha256_streaming(&part_ok).unwrap();
 
-        let verified = finalize_and_verify_part(
-            &part_ok,
-            &final_ok,
-            Some(&expected_sha),
-            &hash_cache,
-        )
-        .expect("matching sha256 should succeed");
+        let verified =
+            finalize_and_verify_part(&part_ok, &final_ok, Some(&expected_sha), &hash_cache)
+                .expect("matching sha256 should succeed");
         assert_eq!(verified, expected_sha);
         assert!(!part_ok.exists());
         assert!(final_ok.is_file());
         let cache = FileHashCache::load(&hash_cache);
-        assert!(cache.entries.contains_key(&updates::canonical_key(&final_ok)));
+        assert!(cache
+            .entries
+            .contains_key(&updates::canonical_key(&final_ok)));
 
         // 2. Mismatched SHA-256 -> deletes corrupt .part and returns error
         let part_bad = root.join("bad.gguf.part");
@@ -935,6 +913,21 @@ mod tests {
         assert!(res.is_err());
         assert!(!part_bad.exists(), "corrupt .part must be removed");
         assert!(!final_bad.exists());
+
+        // 3. Cancelled during hashing -> preserves .part and does not publish final shard
+        let part_cancel = root.join("cancel.gguf.part");
+        let final_cancel = root.join("cancel.gguf");
+        fs::write(&part_cancel, b"valid model bytes").unwrap();
+        let cancel_res = finalize_and_verify_part_with_cancel(
+            &part_cancel,
+            &final_cancel,
+            Some(&expected_sha),
+            &hash_cache,
+            || true,
+        );
+        assert_eq!(cancel_res.unwrap_err(), "Cancelled");
+        assert!(part_cancel.exists(), "cancelled .part must remain for resume");
+        assert!(!final_cancel.exists(), "cancelled shard must not be published");
 
         let _ = fs::remove_dir_all(&root);
     }

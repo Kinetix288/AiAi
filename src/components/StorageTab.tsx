@@ -1,3 +1,5 @@
+import type {ModelProfileConfig} from "../types"
+import {listen} from "@tauri-apps/api/event"
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Database, HardDrive, Pencil, RefreshCw, Trash2 } from "lucide-react";
@@ -34,11 +36,50 @@ export function StorageTab({
   onError,
   refreshSignal,
 }: StorageTabProps) {
+  const [source,setSource]=useState(""),[message,setMessage]=useState("")
+ const [results,setResults]=useState<Record<string,{count:number,bytes:number}>>({})
+ const [pending,setPending]=useState(false)
+ useEffect(()=>{const stop=listen<string>("model-transfer",e=>setMessage(e.payload));return ()=>{stop.then(f=>f())}},[])
+ async function local(mode:string){
+ setPending(true)
+ try{
+ const path=mode==="inspect"?await invoke<string|null>("pick_gguf_file"):source
+ if(!path)return
+ setMessage(await invoke<string>("local_model",{path,mode}))
+ setSource(mode==="inspect"?path:"")
+ if(mode!=="inspect")loadOverview()
+ }catch(e){onError(String(e))}finally{setPending(false)}
+ }
+ async function check(list:DiscoveredModel[],apply=false){
+ setPending(true)
+ for(const m of list.filter(m=>m.hf_repo)){
+ setMessage((apply?"Updating ":"Checking ")+m.display_name)
+ try{
+ const r=await invoke<{count:number,bytes:number}>("model_update",{modelId:m.id,apply})
+ setResults(old=>({...old,[m.id]:r}))
+ }catch(e){onError(m.display_name+" · "+String(e))}
+ }
+ setMessage("");setPending(false)
+ }
+ async function pin(m:DiscoveredModel){
+ try{const profile=await invoke<ModelProfileConfig>("get_model_profile",{modelId:m.id})
+ await invoke("save_model_profile",{modelId:m.id,profile:{...profile,pinned:!profile.pinned}})}catch(e){onError(String(e))}
+ }
   const [overview, setOverview] = useState<StorageOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cacheNote, setCacheNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector('[role="dialog"]')) return;
+      if (confirmDeleteId) setConfirmDeleteId(null);
+      else if (source) { setSource(""); setMessage(""); }
+    };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [source, confirmDeleteId]);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -101,9 +142,10 @@ export function StorageTab({
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Drive Storage & KV Cache Top Strip */}
+<section className="tools bay"><div className="row"><button disabled={pending} onClick={()=>local("inspect")}>Add Local Model</button><button disabled={pending||!!source} onClick={()=>check(models)}>Check All Updates</button>{message}</div>
+{source&&<div className="row"><span className="break-all">{source}</span>{["Link in Place","Copy","Move"].map((k,n)=><button disabled={pending} key={k} onClick={()=>local(["link","copy","move"][n])}>{k}</button>)}<button onClick={()=>{setSource("");setMessage("")}}>Cancel</button></div>}</section>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <section className="lg:col-span-7 bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-5">
+        <section className="lg:col-span-7 bg-[#0B0C0E] border border-[#262930] rounded-lg p-5">
           <div className="flex items-center justify-between gap-2 mb-3">
             <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-[#9AA1AE]" />
@@ -113,7 +155,7 @@ export function StorageTab({
               type="button"
               onClick={loadOverview}
               disabled={loading}
-              className="h-[34px] px-3 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="h-[34px] px-3 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
@@ -135,7 +177,7 @@ export function StorageTab({
                   {formatGiB(usedBytes)} / {formatGiB(overview.total_bytes)} used
                 </span>
               </div>
-              <div className="h-2.5 rounded-[2px] bg-[#1A1C21] border border-[#262930] overflow-hidden">
+              <div className="h-2.5 rounded-lg bg-[#1A1C21] border border-[#262930] overflow-hidden">
                 <div
                   className={`h-full transition-all duration-300 ${
                     usedPct > 90
@@ -155,7 +197,7 @@ export function StorageTab({
           )}
         </section>
 
-        <section className="lg:col-span-5 bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-5 flex flex-col justify-between gap-3">
+        <section className="lg:col-span-5 bg-[#0B0C0E] border border-[#262930] rounded-lg p-5 flex flex-col justify-between gap-3">
           <div>
             <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] flex items-center gap-2">
               <Database className="w-4 h-4 text-[#9AA1AE]" />
@@ -185,7 +227,7 @@ export function StorageTab({
               type="button"
               onClick={handleClearKvCache}
               disabled={busyId !== null || !overview}
-              className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5 text-[#9AA1AE]" />
               {busyId === "kv" ? "Clearing..." : "Clear KV Cache"}
@@ -200,7 +242,7 @@ export function StorageTab({
       </div>
 
       {/* Installed Models Rack */}
-      <section className="bg-[#1A1C21] border border-[#262930] rounded-[3px] p-6">
+      <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6">
         <div className="flex items-center justify-between gap-2 mb-4">
           <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
             INSTALLED MODELS ({models.length})
@@ -212,7 +254,7 @@ export function StorageTab({
 
         <div className="flex flex-col gap-3">
           {models.length === 0 ? (
-            <div className="bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-6 text-[14px] text-[#5C6370]">
+            <div className="bg-[#0B0C0E] border border-[#262930] rounded-lg p-6 text-[14px] text-[#5C6370]">
               No models detected in E:\AIAI\models. Open the Import tab to
               download a model from Hugging Face.
             </div>
@@ -227,9 +269,9 @@ export function StorageTab({
               return (
                 <div
                   key={m.id}
-                  className={`rounded-[3px] border p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                  className={`rounded-lg border p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
                     isActive
-                      ? "bg-[#0B0C0E] border-[#FF4D1A]"
+                      ? "bg-[#0B0C0E] border-[var(--accent)]"
                       : "bg-[#121316] border-[#262930] hover:border-[#343842]"
                   }`}
                 >
@@ -237,14 +279,14 @@ export function StorageTab({
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          isActive ? "bg-[#FF4D1A]" : "bg-[#343842]"
+                          isActive ? "bg-[var(--accent)]" : "bg-[#343842]"
                         }`}
                       />
                       <span className="text-[15px] font-semibold text-[#F2F4F8] truncate">
                         {m.display_name}
                       </span>
                       {isActive && (
-                        <span className="px-2 py-0.5 rounded-[2px] text-[12px] font-mono font-semibold bg-[#FF4D1A]/15 text-[#FF4D1A] border border-[#FF4D1A]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
                           ACTIVE
                         </span>
                       )}
@@ -253,6 +295,10 @@ export function StorageTab({
                       </span>
                     </div>
 
+<div className="tools row"><button aria-label="Pin model" aria-pressed={m.pinned} onClick={()=>pin(m)}>{m.pinned?"★":"☆"}</button>
+{m.note&&<span>{m.note}</span>}
+{!m.hf_repo?<>Local Only <button onClick={()=>onEditModel(m.id)}>Link HF Repo</button></>:<>
+{results[m.id]&&(results[m.id].count?<><span>Update Available · {results[m.id].count} shards · {formatGiB(results[m.id].bytes)}</span><button disabled={pending} onClick={()=>check([m],true)}>Update Now</button></>:<span>Up to Date</span>)}<button disabled={pending} onClick={()=>check([m])}>Check</button></>}</div>
                     <div className="mt-1.5 pl-5 flex flex-wrap items-center gap-3 text-[13px] font-mono text-[#9AA1AE]">
                       <span>
                         {m.expected_shards > 1
@@ -277,7 +323,7 @@ export function StorageTab({
                         type="button"
                         onClick={() => onSelectModel(m.id)}
                         disabled={busy || busyId !== null}
-                        className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#343842] hover:border-[#FF4D1A] text-[13px] font-semibold text-[#F2F4F8] cursor-pointer disabled:opacity-50"
+                        className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#343842] hover:border-[var(--accent)] text-[13px] font-semibold text-[#F2F4F8] cursor-pointer disabled:opacity-50"
                       >
                         Select
                       </button>
@@ -287,7 +333,7 @@ export function StorageTab({
                       type="button"
                       onClick={() => onEditModel(m.id)}
                       disabled={busy || busyId !== null}
-                      className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Pencil className="w-3.5 h-3.5 text-[#9AA1AE]" />
                       Edit Profile
@@ -302,14 +348,14 @@ export function StorageTab({
                           type="button"
                           onClick={() => handleDeleteModel(m.id)}
                           disabled={busyId !== null}
-                          className="h-[38px] px-3.5 rounded-[3px] bg-[#FF3B30] hover:bg-[#FF5247] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-50"
+                          className="h-[38px] px-3.5 rounded-lg bg-[#FF3B30] hover:bg-[#FF5247] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-50"
                         >
                           {busyId === m.id ? "Deleting..." : "Confirm"}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="h-[38px] px-3 rounded-[3px] bg-[#1A1C21] border border-[#262930] text-[13px] text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
+                          className="h-[38px] px-3 rounded-lg bg-[#1A1C21] border border-[#262930] text-[13px] text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -319,7 +365,7 @@ export function StorageTab({
                         type="button"
                         onClick={() => setConfirmDeleteId(m.id)}
                         disabled={busy || busyId !== null}
-                        className="h-[38px] px-3.5 rounded-[3px] bg-[#FF3B30]/12 border border-[#FF3B30]/40 hover:bg-[#FF3B30]/22 text-[13px] font-medium text-[#FF6B63] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="h-[38px] px-3.5 rounded-lg bg-[#FF3B30]/12 border border-[#FF3B30]/40 hover:bg-[#FF3B30]/22 text-[13px] font-medium text-[#FF6B63] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Delete

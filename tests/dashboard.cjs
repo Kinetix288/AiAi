@@ -1,0 +1,87 @@
+// CI-only smoke test of the built dashboard. No live model or remote requests.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+(async () => {
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  try {
+    for (const scale of [100, 110, 125]) {
+      const page = await browser.newPage({viewport: {width:1040, height:700}});
+      page.setDefaultTimeout(6000);
+      page.on("pageerror", e => console.error("Page error", String(e)));
+      await page.route("**/*", route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== "http://localhost") return route.abort();
+        const file = path.resolve("dist", "." + (url.pathname === "/" ? "/index.html" : url.pathname));
+        if (!file.startsWith(path.resolve("dist") + path.sep) || !fs.existsSync(file)) return route.abort();
+        return route.fulfill({ path: file });
+      });
+      await page.addInitScript(scale => {
+        const model = {id:"local", display_name:"Local GGUF", presets:["balanced","creative"],
+          model_path:"E:/AIAI/models/local/test.gguf", shard_count:1, expected_shards:1,
+          alias:"local", hf_repo:"", total_bytes:2**30, pinned:false, note:""};
+        const snap = {status:"sleeping", active_model_id:"local", active_model_name:"Local GGUF",
+          active_preset:"balanced", models:[model], gpu_conflict_watchlist:[], host:"127.0.0.1",
+          port:8080, global_hotkey:"Ctrl+Alt+L", idle_unload_minutes:5, startup_mode:"dashboard",
+          defender_check_dismissed:true, benchmark_history:[], best_runs:[], downloads:[], lan_api_key:""};
+        window.restarts = 0;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener(){}};
+        window.__TAURI_INTERNALS__ = {
+          metadata:{currentWindow:{label:"dashboard"},currentWebview:{label:"dashboard"}},
+          transformCallback:()=>1, unregisterCallback(){},
+          invoke:async cmd => {
+            if (cmd==="get_snapshot") return snap;
+            if (cmd==="preferences") return {ui:{accent:"#FF4D1A",scale},downloads:{
+              hf_token:"",download_connections:8,download_bandwidth_mbps:0},args:[]};
+            if (cmd==="restart_server") window.restarts++;
+            if (cmd==="get_model_profile") return {...model,preset_order:model.presets,base_args:[],
+              extra_args:[],lora_path:"",presets:{balanced:{args:[],lora_path:""},creative:{args:[],lora_path:""}}};
+            if (cmd==="preview_command") return ["llama-server"];
+            if (cmd==="read_active_log_tail") return {content:"",next_offset:0,path:""};
+            return null;
+          }
+        };
+      }, scale);
+      await page.goto("http://localhost/");
+      await page.waitForSelector("main");
+      await page.waitForFunction(s => Number(document.documentElement.style.zoom) === s/100, scale);
+      for (let n=1;n<=5;n++) {
+        await page.keyboard.press("Control+"+n);
+        await page.waitForSelector('nav button:nth-child('+n+')[aria-current="page"]');
+        await page.waitForTimeout(120);
+        const dimensions = await page.evaluate(() => {
+          const main = document.querySelector("main");
+          return [main.scrollWidth - main.clientWidth, Math.round(main.getBoundingClientRect().bottom),
+            document.documentElement.scrollWidth - document.documentElement.clientWidth];
+        });
+        console.log("Scale",scale,"tab",n,"overflow/bottom/document",dimensions);
+        assert.ok(dimensions[0]<=2 && Math.abs(dimensions[1]-700)<=2 && dimensions[2]<=2);
+        if(n===1){
+          await page.keyboard.press("Control+r");
+          await page.waitForFunction(()=>window.restarts===1);
+          await page.keyboard.press("Control+k");
+          await page.waitForSelector('[aria-label="Commands"]');
+          await page.keyboard.press("Escape");
+          await page.waitForSelector('[aria-label="Commands"]',{state:"hidden"});
+        }
+        if(n===2){
+          await page.getByText("Link HF Repo",{exact:true}).click();
+          await page.waitForSelector('[aria-label="Model profile"]');
+          await page.getByText("Duplicate Preset",{exact:true}).first().click();
+          await page.waitForSelector("text=balanced_copy");
+          await page.keyboard.press("Escape");
+          await page.waitForSelector('[aria-label="Model profile"]',{state:"hidden"});
+        }
+        if(n===3){
+          await page.getByPlaceholder("Search models").focus();
+          await page.keyboard.press("Control+1");
+          assert.equal(await page.locator('nav [aria-current]').innerText(),"IMPORT");
+          await page.evaluate(()=>document.activeElement.blur());
+        }
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(err => {console.error(err); process.exitCode = 1;});

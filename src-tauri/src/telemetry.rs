@@ -20,6 +20,7 @@ pub struct TelemetrySnapshot {
     pub prompt_tps: Option<f64>,
     pub predicted_tps: Option<f64>,
     pub kv_cache_usage_ratio: Option<f64>,
+    pub slots: Vec<Slot>,
     pub active_slots: usize,
     pub total_slots: usize,
     pub tokens_predicted_total: Option<u64>,
@@ -113,35 +114,29 @@ pub fn parse_prometheus_metrics(text: &str) -> ParsedMetrics {
 
 /// Poll `/metrics`, `/slots`, and best-effort AMD DXGI + PDH VRAM.
 /// Called on-demand ONLY while the Dashboard window is open and the server is active.
-pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetrySnapshot {
+/// Re-checks `still_active()` before issuing `/slots` and `/metrics` so a stale poll
+/// cannot outlive server sleep, restart, or window close.
+pub async fn poll_live_telemetry(
+    port: u16,
+    api_key: Option<&str>,
+    still_active: impl Fn() -> bool,
+) -> Option<TelemetrySnapshot> {
     let vram = tokio::task::spawn_blocking(dxgi::query_amd_vram)
         .await
         .ok()
         .flatten();
 
+    if !still_active() {
+        return None;
+    }
+
     let client = reqwest::Client::builder()
+        .no_proxy().redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(1500))
         .build()
         .unwrap_or_default();
 
-    // 1. /metrics
-    let metrics_url = format!("http://127.0.0.1:{}/metrics", port);
-    let mut m_req = client.get(&metrics_url);
-    if let Some(k) = api_key {
-        if !k.is_empty() {
-            m_req = m_req.bearer_auth(k);
-        }
-    }
-    let parsed = match m_req.send().await {
-        Ok(resp) if resp.status().is_success() => resp
-            .text()
-            .await
-            .map(|t| parse_prometheus_metrics(&t))
-            .unwrap_or_default(),
-        _ => ParsedMetrics::default(),
-    };
-
-    // 2. /slots
+    // Request slots immediately while the dashboard is active.
     let slots_url = format!("http://127.0.0.1:{}/slots", port);
     let mut s_req = client.get(&slots_url);
     if let Some(k) = api_key {
@@ -150,6 +145,7 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
         }
     }
 
+    let mut slots = Vec::new();
     let mut active_slots = 0usize;
     let mut total_slots = 0usize;
     let mut slot_kv_ratio: Option<f64> = None;
@@ -171,6 +167,7 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
                                 .map(|s| s != 0)
                                 .unwrap_or(false);
                         if processing {
+                            slots.push(slot_details(slot, slots.len()));
                             active_slots += 1;
                         }
 
@@ -219,13 +216,34 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
         }
     }
 
+    if !still_active() {
+        return None;
+    }
+
+    // 1. /metrics
+    let metrics_url = format!("http://127.0.0.1:{}/metrics", port);
+    let mut m_req = client.get(&metrics_url);
+    if let Some(k) = api_key {
+        if !k.is_empty() {
+            m_req = m_req.bearer_auth(k);
+        }
+    }
+    let parsed = match m_req.send().await {
+        Ok(resp) if resp.status().is_success() => resp
+            .text()
+            .await
+            .map(|t| parse_prometheus_metrics(&t))
+            .unwrap_or_default(),
+        _ => ParsedMetrics::default(),
+    };
+
     // Fallback KV ratio using n_tokens_max / n_ctx when slot tokens weren't populated
     let fallback_kv = match (parsed.n_tokens_max, first_slot_n_ctx) {
         (Some(max_toks), Some(ctx)) if ctx > 0.0 => Some((max_toks as f64 / ctx).clamp(0.0, 1.0)),
         _ => None,
     };
 
-    TelemetrySnapshot {
+    Some(TelemetrySnapshot {
         vram,
         prompt_tps: parsed.prompt_tps,
         predicted_tps: parsed.predicted_tps,
@@ -233,11 +251,12 @@ pub async fn poll_live_telemetry(port: u16, api_key: Option<&str>) -> TelemetryS
             .kv_cache_usage_ratio
             .or(slot_kv_ratio)
             .or(fallback_kv),
+        slots,
         active_slots,
         total_slots,
         tokens_predicted_total: parsed.tokens_predicted_total,
         mtp_acceptance_rate: parsed.mtp_acceptance_rate,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -280,4 +299,42 @@ llamacpp:spec_decode_num_accepted_tokens_total 620
         assert_eq!(parsed.n_tokens_max, Some(1534));
         assert!((parsed.mtp_acceptance_rate.unwrap() - 62.0).abs() < 1e-6);
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Slot {
+    id: u64,
+    state: String,
+    processed: Option<u64>,
+    generated: Option<u64>,
+    reuse: Option<f64>,
+}
+
+fn slot_details(slot: &serde_json::Value, index: usize) -> Slot {
+    let count = |key: &str| slot.get(key).and_then(|v| v.as_u64());
+    let processed = count("n_prompt_tokens_processed")
+        .or_else(|| slot.pointer("/timings/prompt_n")?.as_u64());
+    let generated = count("n_decoded")
+        .or_else(|| slot.pointer("/next_token/n_decoded")?.as_u64())
+        .or_else(|| slot.pointer("/next_token/0/n_decoded")?.as_u64())
+        .or_else(|| slot.pointer("/timings/predicted_n")?.as_u64());
+    let cached = count("n_prompt_tokens_cache").or_else(|| count("n_cache_tokens"))
+        .or_else(|| slot.pointer("/timings/cache_n")?.as_u64());
+    let total = count("n_prompt_tokens").or_else(|| cached?.checked_add(processed?));
+    let reuse = cached.zip(total).filter(|(c, t)| *t > 0 && c <= t)
+        .map(|(c, t)| c as f64 / t as f64);
+    let state = match generated {
+        Some(0) => "Prompt",
+        Some(_) => "Generating",
+        None => "Active",
+    };
+    Slot { id: count("id").unwrap_or(index as u64), state: state.into(), processed, generated, reuse }
+}
+
+#[test]
+fn slot_reports_real_counts_only() {
+    let row = slot_details(&serde_json::json!({"n_prompt_tokens":100, "n_prompt_tokens_cache":75,
+        "n_prompt_tokens_processed":25, "next_token":{"n_decoded":5}}), 0);
+    assert_eq!((row.processed,row.generated,row.reuse), (Some(25),Some(5),Some(0.75)));
+    assert_eq!(slot_details(&serde_json::json!({"n_past":100}),0).reuse,None);
 }

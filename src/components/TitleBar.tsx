@@ -105,7 +105,7 @@ export function TitleBar({
           type="button"
           onClick={onOpenWebUi}
           disabled={busy}
-          className="h-[30px] px-3 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] hover:bg-[#22252C] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
+          className="h-[30px] px-3 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] hover:bg-[#22252C] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
         >
           <ExternalLink className="w-3.5 h-3.5 text-[#9AA1AE]" />
           Open Chat
@@ -116,7 +116,7 @@ export function TitleBar({
           onClick={() => appWindow.minimize()}
           title="Minimize"
           aria-label="Minimize window"
-          className="w-9 h-[30px] rounded-[3px] hover:bg-[#1A1C21] text-[#9AA1AE] hover:text-[#F2F4F8] inline-flex items-center justify-center cursor-pointer transition-colors"
+          className="w-9 h-[30px] rounded-lg hover:bg-[#1A1C21] text-[#9AA1AE] hover:text-[#F2F4F8] inline-flex items-center justify-center cursor-pointer transition-colors"
         >
           <Minus className="w-4 h-4" />
         </button>
@@ -126,7 +126,7 @@ export function TitleBar({
           onClick={() => appWindow.close()}
           title="Close to Tray (0 MB WebView2 RAM)"
           aria-label="Close to tray"
-          className="w-9 h-[30px] rounded-[3px] hover:bg-[#FF3B30] text-[#9AA1AE] hover:text-white inline-flex items-center justify-center cursor-pointer transition-colors"
+          className="w-9 h-[30px] rounded-lg hover:bg-[#FF3B30] text-[#9AA1AE] hover:text-white inline-flex items-center justify-center cursor-pointer transition-colors"
         >
           <X className="w-4 h-4" />
         </button>

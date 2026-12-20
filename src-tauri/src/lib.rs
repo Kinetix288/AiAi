@@ -1,12 +1,17 @@
 pub mod benchmark;
 pub mod config;
 pub mod defender;
+mod diagnostics;
 pub mod dxgi;
+mod fast_download;
+mod flag_codec;
 pub mod hf_importer;
 pub mod icons;
 pub mod logs;
 pub mod models;
 pub mod paths;
+mod ports;
+mod queue;
 pub mod rocm_updater;
 pub mod server;
 pub mod single_instance;
@@ -14,6 +19,7 @@ pub mod storage;
 pub mod telemetry;
 pub mod tray;
 pub mod updates;
+pub mod vram_fit;
 pub mod win32_process;
 pub mod window;
 
@@ -117,10 +123,7 @@ async fn switch_preset(
 }
 
 #[tauri::command]
-async fn toggle_lan_mode(
-    app: AppHandle,
-    mgr: State<'_, Arc<ServerManager>>,
-) -> Result<(), String> {
+async fn toggle_lan_mode(app: AppHandle, mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
     let mgr = Arc::clone(&mgr);
     mgr.toggle_lan_mode(app).await
 }
@@ -264,14 +267,11 @@ async fn start_hf_import(
     custom_slug: Option<String>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(&mgr);
-    mgr.start_hf_import(app, repo_id, quant, custom_slug).await
+    mgr.enqueue(app, repo_id, quant, custom_slug)
 }
 
 #[tauri::command]
-fn cancel_hf_import(
-    mgr: State<'_, Arc<ServerManager>>,
-    cleanup_parts: bool,
-) -> Result<(), String> {
+fn cancel_hf_import(mgr: State<'_, Arc<ServerManager>>, cleanup_parts: bool) -> Result<(), String> {
     mgr.cancel_hf_import(cleanup_parts)
 }
 
@@ -401,6 +401,7 @@ pub fn run(
             unload_server,
             restart_server,
             restart_with_fallback,
+            switch_free_port,
             switch_model,
             switch_preset,
             toggle_lan_mode,
@@ -411,19 +412,31 @@ pub fn run(
             check_defender_exclusion,
             dismiss_defender_check,
             poll_telemetry,
+            cancel_generation,
             run_speed_test,
+            export_benchmarks,
             update_rocm_runtime,
             read_active_log_tail,
             get_debug_summary,
+            diagnostics::health_check,
             check_updates_now,
             edit_config_file,
             reload_config_file,
             open_logs_folder,
             inspect_hf_repo,
             start_hf_import,
+            edit_queue,
             cancel_hf_import,
             get_model_profile,
             save_model_profile,
+            preview_command,
+            estimate_vram_fit,
+            fit_context_to_vram_cmd,
+            preferences,
+            window::apply_window_scale,
+            local_model,
+            model_update,
+            hf_importer::search_hf,
             pick_gguf_file,
             list_running_apps,
             update_watchlist,
@@ -495,4 +508,365 @@ pub fn run(
         }
         _ => {}
     });
+}
+
+#[tauri::command]
+fn preferences(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    action: String,
+    ui: Option<config::Ui>,
+    downloads: Option<config::Downloads>,
+    args: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let mut cfg = mgr.config_clone();
+    let backup = mgr.paths.root.join("cache/config.backup.toml");
+    match action.as_str() {
+        "snapshot" => cfg.save_atomic(&backup)?,
+        "restore" | "save" => {
+            if action == "restore" {
+                cfg = AppConfig::load_from_file(&backup)?;
+            } else {
+                cfg.ui = ui.ok_or("Missing UI settings")?;
+                if !matches!(cfg.ui.scale, 100 | 110 | 125)
+                    || !regex::Regex::new("^#[a-fA-F0-9]{6}$")
+                        .unwrap()
+                        .is_match(&cfg.ui.accent)
+                {
+                    return Err("Invalid appearance".into());
+                }
+                cfg.downloads = downloads.ok_or("Missing download settings")?;
+                cfg.downloads.download_connections =
+                    cfg.downloads.download_connections.clamp(1, 16);
+                cfg.fallback.oom_extra_args = args.ok_or("Missing fallback")?;
+            }
+            mgr.paths.validate(&cfg)?;
+            let prev_scale = mgr.config_clone().ui.scale;
+            cfg.save_atomic(&mgr.paths.config_path)?;
+            let new_scale = cfg.ui.scale;
+            reload_config_file(app.clone(), mgr)?;
+            if new_scale != prev_scale {
+                let _ = window::apply_window_scale(app, new_scale);
+            }
+        }
+        "get" => {}
+        _ => return Err("Unknown action".into()),
+    }
+    Ok(
+        serde_json::json!({"ui":cfg.ui,"downloads":cfg.downloads,"args":cfg.fallback.oom_extra_args}),
+    )
+}
+#[tauri::command]
+async fn local_model(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    path: String,
+    mode: String,
+) -> Result<String, String> {
+    let mgr = Arc::clone(&mgr);
+    tokio::task::spawn_blocking(move || {
+        use std::{fs, path::PathBuf};
+        let source = PathBuf::from(path);
+        let name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid file")?
+            .to_lowercase();
+        if !source.is_file() || !name.ends_with(".gguf") || name.starts_with("mmproj") {
+            return Err("Select a model GGUF".into());
+        }
+        let mut files = models::siblings(&source);
+        let first = files.first().ok_or("Missing shards")?.clone();
+        if let Some(c) = regex::Regex::new(r"-\d{5}-of-(\d{5})\.gguf$")
+            .unwrap()
+            .captures(&name)
+        {
+            if files.len() != c[1].parse::<usize>().unwrap_or_default() {
+                return Err("Incomplete shard set".into());
+            }
+        }
+        let projector = models::projector(&source);
+        let description = format!(
+            "{} shard(s) · {}",
+            files.len(),
+            projector.as_deref().unwrap_or("No projector")
+        );
+        if mode == "inspect" {
+            return Ok(description);
+        }
+        let model_files = files.len();
+        if let Some(p) = projector {
+            files.push(p.into())
+        }
+        let cfg = mgr.config_clone();
+        let root = mgr.paths.root.join("models");
+        let slug = regex::Regex::new("[^a-z0-9]+")
+            .unwrap()
+            .replace_all(name.trim_end_matches(".gguf"), "-")
+            .trim_matches('-')
+            .to_string();
+        if slug.is_empty() || cfg.models.contains_key(&slug) {
+            return Err("Invalid or duplicate model ID".into());
+        }
+        let dest = root.join(&slug);
+        mgr.paths.check_write(&dest)?;
+        let target = match mode.as_str() {
+            "link" => first,
+            "copy" | "move" => {
+                let portable = mgr.paths.root.canonicalize().map_err(|e| e.to_string())?;
+                if mode == "move"
+                    && cfg.models.values().any(|m| {
+                        files.iter().any(|p| {
+                            p.canonicalize().ok()
+                                == mgr.paths.resolve_path(&m.model_path).canonicalize().ok()
+                        })
+                    })
+                {
+                    return Err("Cannot move a configured model".into());
+                }
+                if mode == "move"
+                    && files
+                        .iter()
+                        .any(|f| !f.canonicalize().is_ok_and(|p| p.starts_with(&portable)))
+                {
+                    return Err("Use Copy or Link for external files.".into());
+                }
+                let size = files
+                    .iter()
+                    .try_fold(0u64, |sum, f| fs::metadata(f).map(|m| sum + m.len()))
+                    .map_err(|e| e.to_string())?;
+                if win32_process::get_disk_space(&root)
+                    .map_err(|e| e.to_string())?
+                    .free_bytes
+                    < size
+                {
+                    return Err("Insufficient space".into());
+                }
+                fs::create_dir(&dest).map_err(|e| e.to_string())?;
+                for file in &files {
+                    let out = dest.join(file.file_name().unwrap());
+                    fs::copy(file, &out).map_err(|e| e.to_string())?;
+                    if mode == "move"
+                        && updates::compute_sha256_streaming(file).map_err(|e| e.to_string())?
+                            != updates::compute_sha256_streaming(&out).map_err(|e| e.to_string())?
+                    {
+                        return Err("Copy verification failed, originals kept".into());
+                    }
+                }
+                dest.join(first.file_name().unwrap())
+            }
+            _ => return Err("Unknown mode".into()),
+        };
+        let mut profile = AppConfig::default_for_root(&mgr.paths.root)
+            .models
+            .into_values()
+            .next()
+            .unwrap();
+        profile.alias = slug.clone();
+        profile.display_name = slug.clone();
+        profile.model_path = target.to_string_lossy().into_owned();
+        profile.hf_repo.clear();
+        mgr.save_model_profile(&app, slug.clone(), profile)?;
+        if mode == "move" {
+            // The projector can be shared by sibling models. Keep its original.
+            for file in files.into_iter().take(model_files) {
+                fs::remove_file(file).map_err(|e| e.to_string())?
+            }
+            mgr.reload_config(&app)?;
+        }
+        Ok(slug)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn model_update(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    model_id: String,
+    apply: bool,
+) -> Result<serde_json::Value, String> {
+    mgr.update_shards(&app, &model_id, apply).await
+}
+
+#[tauri::command]
+fn preview_command(
+    mgr: State<'_, Arc<ServerManager>>,
+    profile: Option<ModelConfig>,
+    preset: Option<String>,
+    fallback: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    let mut cfg = mgr.config_clone();
+    let model = match profile {
+        Some(p) => p,
+        None => mgr.get_model_profile(&cfg.active.model)?,
+    };
+    let use_fallback = fallback.is_some();
+    if let Some(args) = fallback {
+        cfg.fallback.oom_extra_args = args
+    }
+    let args = server::assemble_server_args(
+        &cfg,
+        &model,
+        preset.as_deref().unwrap_or(&cfg.active.preset),
+        use_fallback,
+        &mgr.paths,
+    );
+    let mut result = vec![cfg.general.server_exe.clone()];
+    result.extend(server::redact_cli_args_with_config(&args, &cfg));
+    Ok(result)
+}
+
+#[tauri::command]
+async fn switch_free_port(app: AppHandle, mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
+    mgr.switch_free_port(app).await
+}
+
+#[tauri::command]
+fn cancel_generation(mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
+    mgr.cancel_generation()
+}
+
+#[tauri::command]
+fn export_benchmarks(app: AppHandle, mgr: State<'_, Arc<ServerManager>>,
+    model: String, preset: String) -> Result<String, String> {
+    let mut rows = mgr.snapshot(&app).benchmark_history;
+    rows.retain(|r| (model.is_empty() || r.model_id == model)
+        && (preset.is_empty() || r.preset == preset));
+    diagnostics::export(&mgr.paths, "benchmarks", "csv", &benchmark::csv(&rows))
+}
+
+#[tauri::command]
+fn edit_queue(app: AppHandle, mgr: State<'_, Arc<ServerManager>>, action: String, id: u64) -> Result<(), String> {
+    mgr.edit_queue(&app, &action, id)
+}
+
+#[tauri::command]
+fn estimate_vram_fit(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    model_id: Option<String>,
+    profile: Option<ModelConfig>,
+    preset: Option<String>,
+) -> Result<vram_fit::VramEstimate, String> {
+    let cfg = mgr.config_clone();
+    let target_id = model_id.unwrap_or_else(|| cfg.active.model.clone());
+    let model = match profile {
+        Some(p) => p,
+        None => mgr.get_model_profile(&target_id)?,
+    };
+    let target_preset = preset.unwrap_or_else(|| cfg.active.preset.clone());
+    let args: Vec<String> = server::assemble_server_args(
+        &cfg,
+        &model,
+        &target_preset,
+        false,
+        &mgr.paths,
+    )
+    .into_iter()
+    .map(|s| s.to_string_lossy().into_owned())
+    .collect();
+
+    let (ctx, ngl, ctk, ctv, mmproj_opt) = vram_fit::parse_args_for_estimate(&args);
+    let snap = mgr.snapshot(&app);
+    let model_bytes = snap
+        .models
+        .iter()
+        .find(|m| m.id == target_id)
+        .map(|m| m.total_bytes)
+        .unwrap_or_else(|| {
+            let p = mgr.paths.resolve_path(&model.model_path);
+            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+        });
+    let mmproj_bytes = vram_fit::mmproj_file_bytes(mmproj_opt.as_deref());
+    let ceiling_mb = dxgi::query_amd_vram()
+        .map(|v| {
+            let bytes = if v.dedicated_bytes > 0 {
+                v.dedicated_bytes
+            } else {
+                v.budget_bytes
+            };
+            bytes as f64 / (1024.0 * 1024.0)
+        })
+        .filter(|&mb| mb > 0.0)
+        .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
+
+    Ok(vram_fit::estimate_vram(
+        model_bytes,
+        mmproj_bytes,
+        ctx,
+        ngl,
+        &ctk,
+        &ctv,
+        ceiling_mb,
+    ))
+}
+
+#[tauri::command]
+fn fit_context_to_vram_cmd(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    model_id: Option<String>,
+    preset: Option<String>,
+) -> Result<u32, String> {
+    let cfg = mgr.config_clone();
+    let target_id = model_id.unwrap_or_else(|| cfg.active.model.clone());
+    let target_preset = preset.unwrap_or_else(|| cfg.active.preset.clone());
+    let mut model = mgr.get_model_profile(&target_id)?;
+
+    let args: Vec<String> = server::assemble_server_args(
+        &cfg,
+        &model,
+        &target_preset,
+        false,
+        &mgr.paths,
+    )
+    .into_iter()
+    .map(|s| s.to_string_lossy().into_owned())
+    .collect();
+    let (_ctx, ngl, ctk, ctv, mmproj_opt) = vram_fit::parse_args_for_estimate(&args);
+
+    let snap = mgr.snapshot(&app);
+    let model_bytes = snap
+        .models
+        .iter()
+        .find(|m| m.id == target_id)
+        .map(|m| m.total_bytes)
+        .unwrap_or_else(|| {
+            let p = mgr.paths.resolve_path(&model.model_path);
+            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+        });
+    let mmproj_bytes = vram_fit::mmproj_file_bytes(mmproj_opt.as_deref());
+    let ceiling_mb = dxgi::query_amd_vram()
+        .map(|v| {
+            let bytes = if v.dedicated_bytes > 0 {
+                v.dedicated_bytes
+            } else {
+                v.budget_bytes
+            };
+            bytes as f64 / (1024.0 * 1024.0)
+        })
+        .filter(|&mb| mb > 0.0)
+        .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
+
+    let safe_ctx = vram_fit::fit_context_to_vram(
+        model_bytes,
+        mmproj_bytes,
+        ngl,
+        &ctk,
+        &ctv,
+        ceiling_mb,
+    )
+    .ok_or_else(|| {
+        "Context reduction alone isn't enough at this offload level. Try reducing -ngl, switching KV cache to q8_0/q4_0, or choosing a smaller quant."
+            .to_string()
+    })?;
+
+    if let Some(p) = model.presets.get_mut(&target_preset) {
+        vram_fit::set_context_arg(&mut p.args, safe_ctx);
+    } else {
+        vram_fit::set_context_arg(&mut model.base_args, safe_ctx);
+    }
+    mgr.save_model_profile(&app, target_id, model)?;
+    Ok(safe_ctx)
 }

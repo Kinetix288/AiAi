@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct PortablePaths {
     pub root: PathBuf,
+    pub window_state: PathBuf,
     pub config_path: PathBuf,
     pub webview_data_dir: PathBuf,
     pub hash_cache_path: PathBuf,
@@ -58,6 +59,7 @@ impl PortablePaths {
 
         Self {
             root,
+            window_state: cache_dir.join("window_state.json"),
             config_path,
             webview_data_dir,
             hash_cache_path,
@@ -82,5 +84,169 @@ impl PortablePaths {
         std::fs::create_dir_all(cache_dir.join("webview2"))?;
         std::fs::create_dir_all(&self.webview_data_dir)?;
         Ok(())
+    }
+}
+
+impl PortablePaths {
+    pub const RUNTIME_DIR_NAME: &'static str = "llama-cpp-rocm";
+
+    /// Returns true if `path` exists and is a symlink or Windows reparse point (e.g. junction).
+    pub fn is_link_or_reparse(path: &Path) -> bool {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Normalize a path for case-insensitive Windows comparison, stripping `\\?\` prefix.
+    pub fn normalized_key(path: &Path) -> String {
+        let s = path.to_string_lossy();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
+    }
+
+    pub fn check_write(&self, path: &Path) -> Result<(), String> {
+        if Self::is_link_or_reparse(&self.root) {
+            return Err("Portable root must not be a symbolic link or junction".into());
+        }
+        let root = self.root.canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(&self.root)
+            || path
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+        {
+            return Err("Destination outside portable folder".into());
+        }
+        for anc in path.ancestors() {
+            if !anc.starts_with(&self.root) {
+                break;
+            }
+            if anc.exists() || std::fs::symlink_metadata(anc).is_ok() {
+                if Self::is_link_or_reparse(anc) {
+                    return Err("Destination contains a symbolic link or junction".into());
+                }
+            }
+        }
+        let ancestor = path
+            .ancestors()
+            .find(|p| p.exists())
+            .ok_or("Missing root")?;
+        if !ancestor
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(root)
+        {
+            return Err("Destination links outside portable folder".into());
+        }
+        Ok(())
+    }
+
+    /// Validates that `cfg.general.server_exe` lives directly inside the dedicated
+    /// portable runtime folder (`<root>\llama-cpp-rocm`), with no links/junctions
+    /// and no overlap with `root`, `models_dir`, `logs_dir`, or `cache_dir`.
+    pub fn validate_runtime_dir(&self, cfg: &crate::config::AppConfig) -> Result<PathBuf, String> {
+        let server_exe = self.resolve_path(&cfg.general.server_exe);
+        let install_dir = server_exe
+            .parent()
+            .map(|p| p.to_path_buf())
+            .ok_or_else(|| "Invalid server_exe path".to_string())?;
+        let models_dir = self.resolve_path(&cfg.general.models_dir);
+        let logs_dir = self.resolve_path(&cfg.general.logs_dir);
+        let cache_dir = self.resolve_path(&cfg.general.cache_dir);
+
+        self.check_write(&server_exe)?;
+        self.check_write(&install_dir)?;
+
+        if Self::is_link_or_reparse(&server_exe) {
+            return Err("server_exe must not be a symbolic link or reparse point".into());
+        }
+
+        let protected = [models_dir.as_path(), logs_dir.as_path(), cache_dir.as_path()];
+        crate::rocm_updater::validate_install_dir(&self.root, &install_dir, &protected)
+    }
+
+    pub fn validate(&self, cfg: &crate::config::AppConfig) -> Result<(), String> {
+        for p in [
+            &cfg.general.logs_dir,
+            &cfg.general.cache_dir,
+            &cfg.general.models_dir,
+            &cfg.general.server_exe,
+        ] {
+            self.check_write(&self.resolve_path(p))?
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aiai_paths_{}_{}", name, nanos));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rejects_external_absolute_paths_and_parent_traversal() {
+        let base = temp_dir("abs");
+        let root = base.join("portable");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let paths = PortablePaths::from_root(root.clone());
+        assert!(paths.check_write(&root.join("cache").join("slots")).is_ok());
+        assert!(paths.check_write(&outside.join("slots")).is_err());
+        assert!(paths.check_write(&root.join("cache").join("..").join("outside")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junction_redirecting_slots_outside_root() {
+        let base = temp_dir("junction");
+        let root = base.join("portable");
+        let outside = base.join("outside");
+        let cache = root.join("cache");
+        let slots_link = cache.join("slots");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &slots_link.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let paths = PortablePaths::from_root(root.clone());
+        assert!(paths.check_write(&slots_link).is_err());
+        assert!(paths.check_write(&slots_link.join("slot0.bin")).is_err());
+
+        let _ = std::fs::remove_dir(&slots_link);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

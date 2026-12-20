@@ -18,6 +18,7 @@ import type {
 
 interface ImportModelTabProps {
   importing: boolean;
+  queue: import("../types").ServerSnapshot["downloads"];
   onError: (msg: string) => void;
 }
 
@@ -38,7 +39,14 @@ function formatEta(secs: number | null): string {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
+export function ImportModelTab({ importing, onError, queue }: ImportModelTabProps) {
+  const [query,Q]=useState(""),[sort,S]=useState("downloads"),[author,A]=useState("")
+ const [hits,H]=useState<{id:string,downloads:number,likes:number,lastModified?:string,tags:string[]}[]>([])
+ const [vision,V]=useState(-1), [searching,busy]=useState(false)
+ async function search(){
+ busy(true)
+ try{H(await invoke("search_hf",{query,sort,author}))}catch(e){onError(String(e))}finally{busy(false)}
+ }
   const [repoInput, setRepoInput] = useState("");
   const [inspecting, setInspecting] = useState(false);
   const [inspection, setInspection] = useState<HfRepoInspection | null>(null);
@@ -64,9 +72,10 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
   const selectedQuant: HfQuantEntry | null =
     inspection?.quants.find((q) => q.id === selectedId) ?? null;
 
+  const companion=inspection?.mmproj_files[vision]
   const requiredBytes = selectedQuant
     ? Math.ceil(
-        selectedQuant.total_bytes * (inspection?.required_multiplier ?? 1.2)
+        (selectedQuant.total_bytes+(companion?.size??0)) * (inspection?.required_multiplier ?? 1.2)
       )
     : 0;
   const lowDisk =
@@ -75,12 +84,13 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
     inspection.free_bytes > 0 &&
     inspection.free_bytes < requiredBytes;
 
-  async function handleInspect() {
-    if (!repoInput.trim()) return;
+  async function handleInspect(input=repoInput) {
+    if (!input.trim()) return;
+    setRepoInput(input);V(-1);
     setInspecting(true);
     try {
       const res = await invoke<HfRepoInspection>("inspect_hf_repo", {
-        repoInput: repoInput.trim(),
+        repoInput: input.trim(),
       });
       setInspection(res);
       const first = res.quants[0] ?? null;
@@ -95,17 +105,21 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
 
   async function handleStartImport() {
     if (!inspection || !selectedQuant) return;
-    setProgress(null);
+    if (!importing) setProgress(null);
     try {
       await invoke("start_hf_import", {
         repoId: inspection.repo_id,
-        quant: selectedQuant,
+        quant: companion?{...selectedQuant,shards:[...selectedQuant.shards,companion],total_bytes:selectedQuant.total_bytes+companion.size}:selectedQuant,
         customSlug: customSlug.trim() || null,
       });
     } catch (err) {
       onError(String(err));
     }
   }
+
+  const edit = (action: string, id = 0) => invoke("edit_queue", {action, id}).catch(e => onError(String(e)));
+  const firstPending = queue.find(r => r.status === "pending")?.id;
+  const active = queue.find(r => r.status === "active");
 
   async function handleCancel(cleanupParts: boolean) {
     try {
@@ -117,8 +131,30 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Repo Inspector Card */}
-      <section className="bg-[#1A1C21] border border-[#262930] rounded-[3px] p-6">
+      {!!queue.length && <section className="tools bay">
+        <div className="row">
+          <h2 className="mr-auto">Download queue · {queue.filter(r => r.status === "pending").length} pending</h2>
+          <button onClick={() => edit("clear")}>Clear Completed</button>
+        </div>
+        <div className="max-h-56 overflow-auto">
+          {queue.map(row => <div key={row.id} className="row border-t border-[#343842]">
+            <div className="flex-1 min-w-0 break-all"><strong>{row.slug}</strong> · {row.status}
+              <br/><small>{row.repo} {row.error}</small>
+            </div>
+            {row.status === "pending" && <button disabled={row.id === firstPending} onClick={() => edit("up", row.id)}>Move Up</button>}
+            {row.status !== "active" && <button onClick={() => edit("remove", row.id)}>Remove</button>}
+            {row.status === "active" && importing && progress?.slug !== row.slug &&
+              <button onClick={() => handleCancel(false)}>Cancel · Keep Partial</button>}
+          </div>)}
+        </div>
+      </section>}
+<section className="tools bay">
+<h2>Search Hugging Face · GGUF</h2>
+<div className="row"><input className="flex-1" placeholder="Search models" value={query} onChange={e=>Q(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")search()}}/>
+<input placeholder="Author (optional)" value={author} onChange={e=>A(e.target.value)}/>
+{["Downloads","Trending","Recent","Likes"].map(v=><button key={v} aria-pressed={sort===v.toLowerCase()} onClick={()=>S(v.toLowerCase())}>{v}</button>)}<button disabled={searching} onClick={search}>{searching?"Searching…":"Search"}</button></div>
+<div className="max-h-60 overflow-auto">{hits.map(hit=><div className="row" key={hit.id}><div className="flex-1"><strong>{hit.id}</strong><br/><small>{hit.downloads.toLocaleString()} downloads · {hit.likes} likes · {hit.lastModified?.slice(0,10)} · {hit.tags.slice(0,4).join(" / ")}</small></div><button disabled={inspecting} onClick={()=>handleInspect(hit.id)}>Inspect Quants</button></div>)}</div></section>
+      <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
@@ -131,7 +167,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
             </p>
           </div>
           {inspection && (
-            <span className="text-[13px] font-mono font-semibold text-[#F2F4F8] bg-[#0B0C0E] border border-[#262930] px-3 py-1.5 rounded-[3px] tabular-nums shrink-0">
+            <span className="text-[13px] font-mono font-semibold text-[#F2F4F8] bg-[#0B0C0E] border border-[#262930] px-3 py-1.5 rounded-lg tabular-nums shrink-0">
               FREE: {formatGiB(inspection.free_bytes)}
             </span>
           )}
@@ -143,19 +179,19 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
             value={repoInput}
             onChange={(e) => setRepoInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !inspecting && !importing) {
+              if (e.key === "Enter" && !inspecting) {
                 handleInspect();
               }
             }}
             placeholder="owner/repo or https://huggingface.co/owner/repo"
-            disabled={importing}
-            className="flex-1 min-w-[280px] h-[42px] rounded-[3px] bg-[#0B0C0E] border border-[#262930] px-4 text-[14px] font-mono text-[#F2F4F8] placeholder:text-[#5C6370] outline-none focus:border-[#FF4D1A]"
+            
+            className="flex-1 min-w-[280px] h-[42px] rounded-lg bg-[#0B0C0E] border border-[#262930] px-4 text-[14px] font-mono text-[#F2F4F8] placeholder:text-[#5C6370] outline-none focus:border-[var(--accent)]"
           />
           <button
             type="button"
-            onClick={handleInspect}
-            disabled={inspecting || importing || !repoInput.trim()}
-            className="h-[42px] px-6 rounded-[3px] bg-[#FF4D1A] hover:bg-[#FF6033] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
+            onClick={()=>handleInspect()}
+            disabled={inspecting || !repoInput.trim()}
+            className="h-[42px] px-6 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
           >
             <Search className="w-4 h-4" />
             {inspecting ? "Inspecting..." : "Inspect Repo"}
@@ -164,14 +200,14 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
       </section>
 
       {/* Live Resumable Progress Well */}
-      {(importing || progress) && progress && (
-        <section className="bg-[#0B0C0E] border border-[#FF4D1A]/60 rounded-[3px] p-5">
+      {progress && active?.slug === progress.slug && (
+        <section className="bg-[#0B0C0E] border border-[var(--accent)]/60 rounded-lg p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2.5 text-[14px] font-medium text-[#F2F4F8] min-w-0">
               {progress.stage === "done" ? (
                 <CheckCircle2 className="w-5 h-5 text-[#2ED573] shrink-0" />
               ) : (
-                <Download className="w-5 h-5 text-[#FF4D1A] shrink-0" />
+                <Download className="w-5 h-5 text-[var(--accent)] shrink-0" />
               )}
               <span className="truncate">{progress.message}</span>
             </div>
@@ -184,10 +220,10 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
             </span>
           </div>
 
-          <div className="h-3 rounded-[2px] bg-[#1A1C21] border border-[#262930] overflow-hidden">
+          <div className="h-3 rounded-lg bg-[#1A1C21] border border-[#262930] overflow-hidden">
             <div
               className={`h-full transition-all duration-300 ${
-                progress.stage === "done" ? "bg-[#2ED573]" : "bg-[#FF4D1A]"
+                progress.stage === "done" ? "bg-[#2ED573]" : "bg-[var(--accent)]"
               }`}
               style={{ width: `${progress.percent}%` }}
             />
@@ -205,7 +241,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                 <button
                   type="button"
                   onClick={() => handleCancel(false)}
-                  className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#343842] hover:border-[#5C6370] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#343842] hover:border-[#5C6370] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <XCircle className="w-4 h-4 text-[#9AA1AE]" />
                   Cancel (Keep .part)
@@ -213,7 +249,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                 <button
                   type="button"
                   onClick={() => handleCancel(true)}
-                  className="h-[38px] px-4 rounded-[3px] bg-[#FF3B30]/15 border border-[#FF3B30]/50 hover:bg-[#FF3B30]/25 text-[13px] font-medium text-[#FF6B63] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="h-[38px] px-4 rounded-lg bg-[#FF3B30]/15 border border-[#FF3B30]/50 hover:bg-[#FF3B30]/25 text-[13px] font-medium text-[#FF6B63] inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                   Cancel & Delete .part
@@ -226,7 +262,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
 
       {/* Quant Selection Rack */}
       {inspection && (
-        <section className="bg-[#1A1C21] border border-[#262930] rounded-[3px] p-6 flex flex-col gap-4">
+        <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6 flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
               AVAILABLE QUANTS — {inspection.repo_id}
@@ -244,14 +280,14 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                 <button
                   key={q.id}
                   type="button"
-                  disabled={importing}
+                  
                   onClick={() => {
                     setSelectedId(q.id);
                     setCustomSlug(q.suggested_slug);
                   }}
-                  className={`w-full text-left rounded-[3px] px-4 py-3.5 border transition-colors cursor-pointer ${
+                  className={`w-full text-left rounded-lg px-4 py-3.5 border transition-colors cursor-pointer ${
                     selected
-                      ? "bg-[#0B0C0E] border-[#FF4D1A] text-[#F2F4F8]"
+                      ? "bg-[#0B0C0E] border-[var(--accent)] text-[#F2F4F8]"
                       : "bg-[#121316] border-[#262930] hover:border-[#343842] text-[#F2F4F8]"
                   }`}
                 >
@@ -259,13 +295,13 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          selected ? "bg-[#FF4D1A]" : "bg-[#343842]"
+                          selected ? "bg-[var(--accent)]" : "bg-[#343842]"
                         }`}
                       />
                       <span className="text-[15px] font-semibold truncate">
                         {q.display_name}
                       </span>
-                      <span className="px-2 py-0.5 rounded-[2px] text-[12px] font-mono font-semibold bg-[#1A1C21] border border-[#262930] text-[#F2F4F8] shrink-0">
+                      <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[#1A1C21] border border-[#262930] text-[#F2F4F8] shrink-0">
                         {q.quant_label}
                       </span>
                     </div>
@@ -281,7 +317,7 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                         : "Single GGUF"}
                     </span>
                     <span
-                      className={`px-2.5 py-0.5 rounded-[2px] text-[12px] font-mono font-semibold border ${
+                      className={`px-2.5 py-0.5 rounded-lg text-[12px] font-mono font-semibold border ${
                         FIT_BADGE[q.vram_fit]
                       }`}
                     >
@@ -295,8 +331,9 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
 
           {selectedQuant && (
             <div className="pt-4 border-t border-[#262930] flex flex-col gap-3">
+{inspection.mmproj_files.length>0&&<div className="tools row"><label><input type="checkbox" checked={vision>=0} onChange={e=>V(e.target.checked?0:-1)}/> Include Vision Projector (mmproj)</label>{vision>=0&&<select value={vision} onChange={e=>V(+e.target.value)}>{inspection.mmproj_files.map((v,n)=><option value={n} key={v.path}>{v.path} · {formatGiB(v.size)}</option>)}</select>}</div>}
               {lowDisk && (
-                <div className="border-l-4 border-l-[#FFB020] bg-[#0B0C0E] border border-[#262930] rounded-[3px] px-4 py-3 text-[14px] text-[#F2F4F8] flex items-center gap-3">
+                <div className="border-l-4 border-l-[#FFB020] bg-[#0B0C0E] border border-[#262930] rounded-lg px-4 py-3 text-[14px] text-[#F2F4F8] flex items-center gap-3">
                   <AlertTriangle className="w-5 h-5 text-[#FFB020] shrink-0" />
                   <span>
                     Low disk space: {formatGiB(inspection.free_bytes)} free,
@@ -314,19 +351,19 @@ export function ImportModelTab({ importing, onError }: ImportModelTabProps) {
                     type="text"
                     value={customSlug}
                     onChange={(e) => setCustomSlug(e.target.value)}
-                    disabled={importing}
-                    className="flex-1 h-[40px] rounded-[3px] bg-[#0B0C0E] border border-[#262930] px-3 text-[14px] font-mono text-[#F2F4F8] outline-none focus:border-[#FF4D1A]"
+                    
+                    className="flex-1 h-[40px] rounded-lg bg-[#0B0C0E] border border-[#262930] px-3 text-[14px] font-mono text-[#F2F4F8] outline-none focus:border-[var(--accent)]"
                   />
                 </label>
 
                 <button
                   type="button"
                   onClick={handleStartImport}
-                  disabled={importing || !customSlug.trim()}
-                  className="h-[42px] px-6 rounded-[3px] bg-[#FF4D1A] hover:bg-[#FF6033] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
+                  disabled={!customSlug.trim() || selectedQuant.shard_count !== selectedQuant.expected_shards}
+                  className="h-[42px] px-6 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px] transition-colors"
                 >
                   <Download className="w-4 h-4" />
-                  {importing ? "Importing..." : "Download & Import"}
+                  {queue.some(r => r.status === "active" || r.status === "pending") ? "Add to Queue" : "Download & Import"}
                 </button>
               </div>
             </div>

@@ -1,0 +1,53 @@
+name: Verify launcher
+on:
+  push:
+    branches: [phase6/preflight]
+    paths-ignore: ['PROGRESS_DIARY.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm.cmd ci
+      - run: npx.cmd tsc --noEmit
+      - run: npm.cmd run build
+      - name: Minimum dashboard layout and shortcuts
+        run: |
+          npm.cmd install --prefix "$env:RUNNER_TEMP\ui" --ignore-scripts --no-audit playwright-core@1.52.0
+          $env:NODE_PATH = "$env:RUNNER_TEMP\ui\node_modules"
+          node tests/dashboard.cjs
+      - run: cargo test --manifest-path src-tauri\Cargo.toml
+  release:
+    if: "contains(github.event.head_commit.message, 'release') || github.event_name == 'workflow_dispatch'"
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm.cmd ci
+      - run: npx.cmd tauri build --no-bundle
+      - name: Package verified binary
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item src-tauri\target\release\aiai-launcher.exe package
+          Copy-Item scripts\Deploy-Phase6.ps1 package
+          $hash = (Get-FileHash package\aiai-launcher.exe -Algorithm SHA256).Hash
+          $hash | Set-Content package\SHA256.txt -Encoding ascii
+          Write-Host "Release SHA256 $hash"
+          $null = [scriptblock]::Create((Get-Content package\Deploy-Phase6.ps1 -Raw))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aiai-launcher
+          path: package/
+          if-no-files-found: error
