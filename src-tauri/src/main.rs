@@ -8,7 +8,7 @@ use aiai_launcher_lib::single_instance::{
 
 
 fn main() {
-    let paths = PortablePaths::from_root(std::path::PathBuf::from(r"E:\AIAI"));
+    let paths = PortablePaths::resolve();
     let temp = paths.root.join("cache/tmp");
     if paths.check_write(&temp).is_err()
         || paths.check_write(&paths.webview_data_dir).is_err()

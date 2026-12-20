@@ -2,18 +2,16 @@
 
 ## Current Status
 
-**Deployed & merged to `main` (`d172f73`).** `feat/vram-context-guardrail` (including Phase 6, all 11 audit fixes, Proportional Window Scaling, and VRAM & Context-Fit Guardrail) is live at `E:\AIAI\aiai-launcher.exe`.
+**Custom NSIS installer built on branch `feat/custom-installer`** (branched from `main` at `736e74c`). `E:\AIAI\aiai-launcher.exe` was **not** modified.
 
-- Deployment timestamp: `2026-12-20 22:50 CET`
-- Backup path: `E:\AIAI\aiai-launcher.exe.20261220-225031.bak`
-- Live SHA-256: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` (matches release build)
-- Smoke launch check: `PID 13208` stayed alive past 6 seconds without crashing
+- Installer output: `E:\Antigravity\aiai-launcher\src-tauri\target\release\bundle\nsis\AIAI Launcher_0.1.0_x64-setup.exe` (2.72 MiB)
+- Installer SHA-256: `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`
 - `npx.cmd tsc --noEmit`: passed (0 errors)
 - `npm.cmd run build`: passed (0 warnings)
-- `cargo test --manifest-path src-tauri\Cargo.toml`: **63 passed, 0 failed, 0 ignored, 0 warnings** (includes `mmproj` vision & partial `-ngl` scaling edge cases)
-- `npx.cmd tauri build --no-bundle`: **built cleanly with 0 warnings**
+- `cargo test --manifest-path src-tauri\Cargo.toml`: **65 passed, 0 failed, 0 ignored, 0 warnings**
+- `npx.cmd tauri build --bundles nsis`: **built cleanly with 0 warnings**
 
-Previous baseline: Proportional Window Scaling complete on `feat/proportional-window-scaling` (SHA-256 `BB4FF0EB0B04E62A3161B29F27B2C295E3B335E15CED2CFEA2EDB6E3C770201E`).
+Previous baseline: Deployed & merged to `main` (`d172f73` / `736e74c`, live SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`).
 
 [Windows run 50572601513](https://github.com/Kinetix288/AiAi/actions/runs/50572601513) passed npx.cmd tsc --noEmit, npm.cmd run build, cargo test --manifest-path src-tauri\Cargo.toml (42 passed, 0 failed), and npx.cmd tauri build --no-bundle. Zero warnings in both final job logs. Edge with mocked Tauri measured zero horizontal overflow on all five tabs at 1040×700 and 100%, 110%, 125%.
 
@@ -49,6 +47,7 @@ Previous baseline: Proportional Window Scaling complete on `feat/proportional-wi
 - 2026-12-20 21:14 CET — Proportional Window Scaling implemented on `feat/proportional-window-scaling`. Files: window.rs lib.rs src/components/Preferences.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (58 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 - 2026-12-20 22:27 CET — VRAM & Context-Fit Guardrail implemented on `feat/vram-context-guardrail`. Files: vram_fit.rs lib.rs src/types.ts src/components/VramFitBar.tsx src/components/ModelProfileModal.tsx src/App.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (62 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 - 2026-12-20 22:50 CET — Deployed `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` to `E:\AIAI\aiai-launcher.exe` (backup: `E:\AIAI\aiai-launcher.exe.20261220-225031.bak`, alive PID 13208). Added `mmproj`/partial `-ngl` test (`de8c11f`, 63/63 passing). Merged into `main` (`d172f73`).
+- 2026-12-20 22:58 CET — Custom NSIS installer implemented on `feat/custom-installer`. Files: main.rs paths.rs config.rs tauri.conf.json windows/installer-hooks.nsh, PROGRESS_DIARY.md. `tsc`, `build`, `cargo test` (65 passed, 0 failed, 0 warnings), and `npx.cmd tauri build --bundles nsis` (0 warnings) passed. Installer SHA-256: `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`.
 
 ## Decisions & Gotchas
 
@@ -79,6 +78,7 @@ Previous baseline: Proportional Window Scaling complete on `feat/proportional-wi
 - Audit Low #10 & #11 (browser fallback boundary & stale code): `win32_process::open_web_ui` validates `E:\AIAI\cache\browser` in `app_mode` and returns an error instead of silently falling back to the C: default browser profile when Chromium is missing; shell fallback is explicitly scoped to `app_mode = false`. Removed unread `RunningProcess.logs` clone in `server.rs` and stale downloader comment/`#[allow(clippy::too_many_arguments)]` on `hf_importer::authenticated`. Retained `PortablePaths::resolve`/`default_root` until external callers are checked.
 - Proportional Window Scaling: Single source of truth in `window.rs` (`BASE_WIDTH = 1340`, `BASE_HEIGHT = 860`, `BASE_MIN_WIDTH = 1040`, `BASE_MIN_HEIGHT = 700`). `compute_scaled_window_bounds` scales target and min sizes proportionally, clamps to the monitor's logical work area (accounting for taskbar and DPI), and nudges windows back inside all four edges without auto-maximizing. `Bounds.scale` (`#[serde(default)]`) tracks the last applied scale in `window_state.json` so manual resizes/drags are preserved. `apply_window_scale` runs on scale button clicks in `Preferences.tsx` and on `save`/`restore` when scale changes; CSS `zoom` on `:root` scales the entire UI uniformly.
 - VRAM & Context-Fit Guardrail: Unified Rust estimator in `vram_fit.rs` (`DEFAULT_VRAM_CEILING_MB = 20480`, `ROCM_OVERHEAD_MB = 1280`, `FIT_THRESHOLD_RATIO = 0.85`). Estimates weights (scaled by `-ngl`), optional `mmproj`, KV cache (K/V quant factors across `f16`/`q8_0`/`q4_0`), and ROCm overhead against live DXGI GPU ceiling. `fit_context_to_vram` snaps to the highest safe tier (`4096`–`131072`) or surfaces clear advice when even `4096` overflows. Exposed via `estimate_vram_fit` and `fit_context_to_vram_cmd`, integrated into `VramFitBar.tsx`, `ModelProfileModal.tsx` (live draft update), and `CONSOLE` (with non-blocking overflow banner offering Fit Context & Launch or Launch Anyway).
+- Custom NSIS Installer: Uses Tauri v2 `bundle.targets: ["nsis"]` (`installMode: "currentUser"`) with `src-tauri/windows/installer-hooks.nsh`. `main.rs` now calls `PortablePaths::resolve()` instead of hardcoding `E:\AIAI`. `paths.rs` allows `models_dir` on a separate drive via `check_models_dir` while strictly rejecting `..`, symlinks/reparse points, and overlap with `logs_dir`/`cache_dir`/`llama-cpp-rocm`. On fresh install (no existing `config.toml`), the installer writes the chosen folder (or `/MODELSDIR=...`) to `cache/install_models_dir.txt`, which `AppConfig::load_or_create` consumes once and removes. Upgrades and uninstalls are non-destructive and never delete `config.toml`, saved profiles, or model files.
 
 ## Known Issues / Broken State
 
@@ -86,4 +86,4 @@ The cloud runner cannot reach the user's Windows E: drive. Installed binary hash
 
 ## Next Exact Step
 
-Visually verify the live app (`E:\AIAI\aiai-launcher.exe`): VRAM fit bar on `CONSOLE` and `MODELS -> Edit Profile`, 1-click **Fit Context to VRAM**, overflow banner, and proportional UI scaling (`100%`/`110%`/`125%`). Complete remaining native hardware checks in `AUDIT_NOTES.md` (0 MB idle WebView2 RAM after tray close, C: filesystem trace, real ROCm inference, and live downloads).
+Test `AIAI Launcher_0.1.0_x64-setup.exe` in a disposable folder (fresh install with custom model dir, upgrade preserving existing `config.toml`, and non-destructive uninstall). Do not overwrite `E:\AIAI\aiai-launcher.exe` until verified.

@@ -175,15 +175,52 @@ impl PortablePaths {
         crate::rocm_updater::validate_install_dir(&self.root, &install_dir, &protected)
     }
 
+    /// Validates a model storage directory, which may live on a separate drive
+    /// outside the portable install root, as long as it contains no `..` traversal,
+    /// is not a symlink/junction, and does not overlap launcher-owned directories.
+    pub fn check_models_dir(&self, models_dir: &Path, cfg: &crate::config::AppConfig) -> Result<(), String> {
+        if !models_dir.is_absolute()
+            || models_dir
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err("Model storage directory must be an absolute path without '..'".into());
+        }
+        if Self::is_link_or_reparse(models_dir) {
+            return Err("Model storage directory must not be a symbolic link or junction".into());
+        }
+        let m_key = Self::normalized_key(models_dir);
+        let protected = [
+            self.resolve_path(&cfg.general.logs_dir),
+            self.resolve_path(&cfg.general.cache_dir),
+            self.root.join(Self::RUNTIME_DIR_NAME),
+        ];
+        for p in protected {
+            let p_key = Self::normalized_key(&p);
+            let overlaps = m_key == p_key
+                || m_key.starts_with(&format!("{p_key}\\"))
+                || p_key.starts_with(&format!("{m_key}\\"))
+                || m_key.starts_with(&format!("{p_key}/"))
+                || p_key.starts_with(&format!("{m_key}/"));
+            if overlaps {
+                return Err(format!(
+                    "Model storage directory overlaps launcher folder '{}'",
+                    p.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self, cfg: &crate::config::AppConfig) -> Result<(), String> {
         for p in [
             &cfg.general.logs_dir,
             &cfg.general.cache_dir,
-            &cfg.general.models_dir,
             &cfg.general.server_exe,
         ] {
             self.check_write(&self.resolve_path(p))?
         }
+        self.check_models_dir(&self.resolve_path(&cfg.general.models_dir), cfg)?;
         Ok(())
     }
 }
@@ -215,6 +252,29 @@ mod tests {
         assert!(paths.check_write(&root.join("cache").join("slots")).is_ok());
         assert!(paths.check_write(&outside.join("slots")).is_err());
         assert!(paths.check_write(&root.join("cache").join("..").join("outside")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn allows_external_models_dir_but_rejects_overlap_with_launcher_dirs() {
+        let base = temp_dir("ext_models");
+        let root = base.join("app");
+        let ext_models = base.join("models_drive");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&ext_models).unwrap();
+
+        let paths = PortablePaths::from_root(root.clone());
+        let mut cfg = crate::config::AppConfig::default_for_root(&root);
+        cfg.general.models_dir = ext_models.to_string_lossy().into_owned();
+        assert!(paths.validate(&cfg).is_ok());
+
+        // Must reject overlapping cache, logs, or runtime directory
+        cfg.general.models_dir = root.join("cache").to_string_lossy().into_owned();
+        assert!(paths.validate(&cfg).is_err());
+
+        cfg.general.models_dir = root.join("llama-cpp-rocm").to_string_lossy().into_owned();
+        assert!(paths.validate(&cfg).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }

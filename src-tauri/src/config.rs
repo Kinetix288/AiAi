@@ -332,7 +332,20 @@ impl AppConfig {
             }
             Ok(cfg)
         } else {
-            let cfg = Self::default_for_root(&paths.root);
+            let mut cfg = Self::default_for_root(&paths.root);
+            let marker = paths.root.join("cache").join("install_models_dir.txt");
+            if paths.check_write(&marker).is_ok() {
+                if let Ok(raw) = std::fs::read_to_string(&marker) {
+                    let chosen = raw.trim().trim_start_matches('\u{feff}');
+                    if !chosen.is_empty() {
+                        let chosen_path = std::path::PathBuf::from(chosen);
+                        if paths.check_models_dir(&chosen_path, &cfg).is_ok() {
+                            cfg.general.models_dir = chosen.to_string();
+                        }
+                    }
+                    let _ = std::fs::remove_file(&marker);
+                }
+            }
             cfg.save_atomic(&paths.config_path)?;
             Ok(cfg)
         }
@@ -600,6 +613,25 @@ fn preset_order_handles_legacy_and_deleted_keys() {
     assert_eq!(order.len(), m.presets.len());
     let saved = toml::to_string(&m).unwrap();
     assert_eq!(toml::from_str::<ModelConfig>(&saved).unwrap().ordered_presets(), order);
+}
+
+#[test]
+fn load_or_create_applies_installer_models_dir_marker_once() {
+    let dir = std::env::temp_dir().join(format!("aiai_inst_marker_{}", rand::random::<u64>()));
+    let root = dir.join("app");
+    let models = dir.join("big_models");
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::create_dir_all(&models).unwrap();
+    let marker = cache.join("install_models_dir.txt");
+    std::fs::write(&marker, models.to_string_lossy().as_bytes()).unwrap();
+
+    let paths = PortablePaths::from_root(root.clone());
+    let cfg = AppConfig::load_or_create(&paths).unwrap();
+    assert_eq!(cfg.general.models_dir, models.to_string_lossy());
+    assert!(!marker.exists(), "one-time marker should be consumed");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
