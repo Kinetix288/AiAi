@@ -430,6 +430,7 @@ pub fn run(
             save_model_profile,
             preview_command,
             preferences,
+            window::apply_window_scale,
             local_model,
             model_update,
             hf_importer::search_hf,
@@ -537,8 +538,13 @@ fn preferences(
                 cfg.fallback.oom_extra_args = args.ok_or("Missing fallback")?;
             }
             mgr.paths.validate(&cfg)?;
+            let prev_scale = mgr.config_clone().ui.scale;
             cfg.save_atomic(&mgr.paths.config_path)?;
-            reload_config_file(app, mgr)?;
+            let new_scale = cfg.ui.scale;
+            reload_config_file(app.clone(), mgr)?;
+            if new_scale != prev_scale {
+                let _ = window::apply_window_scale(app, new_scale);
+            }
         }
         "get" => {}
         _ => return Err("Unknown action".into()),

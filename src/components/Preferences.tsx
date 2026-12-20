@@ -15,15 +15,28 @@ export function Preferences({visible,model,error}:{visible:boolean,model?:Discov
  const [settings,set]=useState<Settings>(),[note,msg]=useState("")
  async function action(action:string){
  try{
+ const prevScale=settings?.ui.scale
  const result=await invoke<Settings>("preferences",{action,...settings})
- if(action!=="snapshot"){set(result);theme(result.ui)}
+ if(action!=="snapshot"){
+  set(result);theme(result.ui)
+  if(action==="restore"&&prevScale!==undefined&&result.ui.scale!==prevScale){
+   invoke("apply_window_scale",{scale:result.ui.scale}).catch(()=>{})
+  }
+ }
  msg(({save:"Settings saved",restore:"Snapshot restored",snapshot:"Saved current configuration to cache/config.backup.toml"} as Record<string,string>)[action]??"")
  }catch(e){error(String(e))}
  }
  useEffect(()=>{action("get")},[])
  if(!visible||!settings)return null
  const {ui,downloads,args}=settings
- function appearance(delta:Partial<Settings["ui"]>){const next={...ui,...delta};theme(next);set({...settings!,ui:next})}
+ function appearance(delta:Partial<Settings["ui"]>){
+  const next={...ui,...delta}
+  theme(next)
+  set({...settings!,ui:next})
+  if(delta.scale!==undefined&&delta.scale!==ui.scale){
+   invoke("apply_window_scale",{scale:delta.scale}).catch(e=>error(String(e)))
+  }
+ }
  function download(delta:Partial<Settings["downloads"]>){set({...settings!,downloads:{...downloads,...delta}})}
  return <section className="tools bay flex flex-col gap-3">
  <h2>Appearance &amp; downloads</h2>
