@@ -349,8 +349,22 @@ impl AppConfig {
             .lines()
             .any(|l| l.trim_start().starts_with("startup_mode"));
 
-        let mut cfg = toml::from_str::<AppConfig>(&raw)
-            .map_err(|e| format!("Invalid TOML in {}: {}", path.display(), e))?;
+        let mut cfg = toml::from_str::<AppConfig>(&raw).map_err(|e| {
+            let location = match e.span() {
+                Some(span) => {
+                    let prefix = &raw[..span.start.min(raw.len())];
+                    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+                    let col = prefix
+                        .rsplit('\n')
+                        .next()
+                        .map(|s| s.chars().count() + 1)
+                        .unwrap_or(1);
+                    format!("at line {line}, column {col}")
+                }
+                None => "syntax or schema error".to_string(),
+            };
+            format!("Invalid TOML in {} ({location})", path.display())
+        })?;
 
         let mut migrated = false;
         if let Some(legacy_dormant) = cfg.general.start_dormant.take() {
@@ -586,4 +600,20 @@ fn preset_order_handles_legacy_and_deleted_keys() {
     assert_eq!(order.len(), m.presets.len());
     let saved = toml::to_string(&m).unwrap();
     assert_eq!(toml::from_str::<ModelConfig>(&saved).unwrap().ordered_presets(), order);
+}
+
+#[test]
+fn malformed_toml_error_does_not_leak_secret_line() {
+    let dir = std::env::temp_dir().join(format!("aiai_bad_toml_{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "[network]\nlan_api_key = \"DUMMY_SUPER_SECRET_12345\n",
+    )
+    .unwrap();
+    let err = AppConfig::load_from_file(&path).unwrap_err();
+    assert!(!err.contains("DUMMY_SUPER_SECRET_12345"), "leaked secret: {err}");
+    assert!(err.contains("line 2"), "expected safe line number in: {err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

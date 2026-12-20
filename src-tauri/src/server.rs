@@ -237,6 +237,55 @@ pub fn redact_cli_args(args: &[OsString]) -> Vec<String> {
     out
 }
 
+/// Copies child stdout/stderr into a log file while redacting configured secrets,
+/// retaining a rolling overlap buffer so secrets split across chunk boundaries are caught.
+fn pipe_redacted_stream<R: std::io::Read, W: std::io::Write>(
+    mut reader: R,
+    mut writer: W,
+    cfg: &AppConfig,
+) {
+    let max_secret = cfg
+        .downloads
+        .hf_token
+        .trim()
+        .len()
+        .max(cfg.network.lan_api_key.trim().len());
+    let keep = max_secret.saturating_sub(1);
+    let mut pending = String::new();
+    let mut buf = [0u8; 4096];
+
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if keep == 0 {
+                    let _ = writer.write_all(pending.as_bytes());
+                    pending.clear();
+                    continue;
+                }
+                let redacted = crate::diagnostics::redact(&pending, cfg);
+                if redacted.len() > keep {
+                    let mut split = redacted.len() - keep;
+                    while split > 0 && !redacted.is_char_boundary(split) {
+                        split -= 1;
+                    }
+                    let _ = writer.write_all(redacted[..split].as_bytes());
+                    pending = redacted[split..].to_string();
+                } else {
+                    pending = redacted;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !pending.is_empty() {
+        let final_out = crate::diagnostics::redact(&pending, cfg);
+        let _ = writer.write_all(final_out.as_bytes());
+    }
+    let _ = writer.flush();
+}
+
 /// Redacts secret CLI flags and also scrubs any occurrence of configured secrets
 /// (longest-first) across all arguments.
 pub fn redact_cli_args_with_config(args: &[OsString], cfg: &AppConfig) -> Vec<String> {
@@ -588,8 +637,8 @@ impl ServerManager {
         let mut cmd = Command::new(&server_exe);
         cmd.args(&args)
             .env("HIP_VISIBLE_DEVICES", &cfg.general.hip_visible_devices)
-            .stdout(Stdio::from(out_file))
-            .stderr(Stdio::from(err_file))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW);
 
         if let Some(parent) = server_exe.parent() {
@@ -604,6 +653,15 @@ impl ServerManager {
                 return Err(msg);
             }
         };
+
+        if let Some(stdout) = child.stdout.take() {
+            let cfg_out = cfg.clone();
+            std::thread::spawn(move || pipe_redacted_stream(stdout, out_file, &cfg_out));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let cfg_err = cfg.clone();
+            std::thread::spawn(move || pipe_redacted_stream(stderr, err_file, &cfg_err));
+        }
 
         if let Err(e) = job.assign_process_handle(child.as_raw_handle()) {
             let _ = child.kill();
@@ -852,7 +910,11 @@ impl ServerManager {
         exit_code: Option<i32>,
         err_path: &PathBuf,
     ) {
-        let tail = logs::read_last_lines(err_path, 15);
+        let cfg = self.config_clone();
+        let tail = logs::read_last_lines(err_path, 15)
+            .into_iter()
+            .map(|l| crate::diagnostics::redact(&l, &cfg))
+            .collect();
         let msg = match exit_code {
             Some(c) => format!("llama-server.exe exited unexpectedly (exit code {})", c),
             None => "llama-server.exe terminated unexpectedly".to_string(),
@@ -1478,19 +1540,24 @@ impl ServerManager {
     }
 
     pub fn read_active_log_tail(&self, stream: &str, offset: u64) -> LogTailChunk {
-        let path_opt = {
+        let (path_opt, cfg) = {
             let guard = self.inner.lock().unwrap();
-            guard.last_log_pair.as_ref().map(|p| {
+            let path = guard.last_log_pair.as_ref().map(|p| {
                 if stream == "out" {
                     p.out_path.clone()
                 } else {
                     p.err_path.clone()
                 }
-            })
+            });
+            (path, guard.config.clone())
         };
 
         match path_opt {
-            Some(path) => logs::read_log_chunk(&path, offset),
+            Some(path) => {
+                let mut chunk = logs::read_log_chunk(&path, offset);
+                chunk.content = crate::diagnostics::redact(&chunk.content, &cfg);
+                chunk
+            }
             None => LogTailChunk {
                 path: String::new(),
                 next_offset: 0,
@@ -2491,4 +2558,29 @@ fn redact_cli_args_masks_aliases_and_overlapping_secrets() {
     assert!(joined.contains("--hf-token=<REDACTED>"));
     assert!(joined.contains("--token <REDACTED>"));
     assert!(joined.contains("--access-token=<REDACTED>"));
+}
+
+#[test]
+fn pipe_redacted_stream_catches_split_secret() {
+    struct SplitReader(Vec<&'static [u8]>, usize);
+    impl std::io::Read for SplitReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1 >= self.0.len() {
+                return Ok(0);
+            }
+            let chunk = self.0[self.1];
+            self.1 += 1;
+            let n = chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&chunk[..n]);
+            Ok(n)
+        }
+    }
+    let mut cfg = AppConfig::default_for_root(&std::env::temp_dir());
+    cfg.network.lan_api_key = "SUPER_SECRET_SPLIT_KEY".into();
+    let reader = SplitReader(vec![b"prefix SUPER_SEC", b"RET_SPLIT_KEY suffix\n"], 0);
+    let mut out = Vec::new();
+    pipe_redacted_stream(reader, &mut out, &cfg);
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("SUPER_SECRET_SPLIT_KEY"), "leaked in: {text}");
+    assert!(text.contains("[redacted]"), "expected redaction in: {text}");
 }

@@ -29,7 +29,42 @@ fn ranges(size: u64, n: usize, enabled: bool) -> Vec<(u64, u64)> {
     (0..count).map(|i| (at(i), at(i + 1))).collect()
 }
 fn err(e: impl ToString) -> String {
-    e.to_string()
+    strip_urls(&e.to_string())
+}
+
+fn safe_http_err(e: reqwest::Error) -> String {
+    if let Some(status) = e.status() {
+        return format!("HTTP {}", status.as_u16());
+    }
+    if e.is_timeout() {
+        return "Network timeout".into();
+    }
+    if e.is_connect() {
+        return "Connection failed".into();
+    }
+    if e.is_redirect() {
+        return "Redirect failed".into();
+    }
+    if e.is_body() || e.is_decode() {
+        return "Download stream interrupted".into();
+    }
+    "HTTP request failed".into()
+}
+
+fn strip_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")) {
+        out.push_str(&rest[..pos]);
+        out.push_str("<url>");
+        let after = &rest[pos..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ',' | ';'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 fn request(client: &Client, url: Url, token: &str) -> reqwest::RequestBuilder {
     let auth = matches!(url.host_str(), Some("huggingface.co" | "hf.co"));
@@ -93,9 +128,9 @@ pub async fn fetch(
         .header(RANGE, "bytes=0-0")
         .send()
         .await
-        .map_err(err)?
+        .map_err(safe_http_err)?
         .error_for_status()
-        .map_err(err)?;
+        .map_err(safe_http_err)?;
     let edge = probe.url().clone();
     let partial = probe.status().as_u16() == 206;
     let size = if partial {
@@ -169,12 +204,12 @@ pub async fn fetch(
  async move{
  if pos==end{return Ok::<(),String>(())}
  if segmented{req=req.header(RANGE,format!("bytes={pos}-{}",end-1));}
- let mut response=req.send().await.map_err(err)?.error_for_status().map_err(err)?;
+ let mut response=req.send().await.map_err(safe_http_err)?.error_for_status().map_err(safe_http_err)?;
  if segmented && (response.status().as_u16()!=206||response.headers().get(CONTENT_RANGE).and_then(|h|h.to_str().ok())!=Some(format!("bytes {pos}-{}/{size}",end-1).as_str())){return Err("Invalid CDN byte range".into())}
  let mut block=Vec::with_capacity(524288);
  loop{
  if *stop.borrow(){return Err("Cancelled".into())}
- let chunk=tokio::select!{r=response.chunk()=>r.map_err(err)?,_=stop.changed()=>return Err("Cancelled".into())};
+ let chunk=tokio::select!{r=response.chunk()=>r.map_err(safe_http_err)?,_=stop.changed()=>return Err("Cancelled".into())};
  if let Some(ref data)=chunk{
  let bytes=received.fetch_add(data.len() as u64,Relaxed)+data.len() as u64;
  if opts.download_bandwidth_mbps>0{
@@ -273,6 +308,14 @@ fn resume_metadata() {
     assert_eq!(load(&file, "b", 10, 2), None);
     assert_eq!(load(&file, "a", 10, 2), Some(state));
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn strips_signed_cdn_urls_from_errors() {
+    let msg = strip_urls("error sending request for url (https://cdn.example.com/file?X-Amz-Signature=dummy123&token=abc)");
+    assert!(!msg.contains("dummy123"));
+    assert!(!msg.contains("token=abc"));
+    assert!(msg.contains("<url>"));
 }
 
 #[test]
