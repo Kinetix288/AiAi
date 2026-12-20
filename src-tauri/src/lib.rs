@@ -9,6 +9,7 @@ pub mod gguf;
 pub mod hf_importer;
 pub mod icons;
 pub mod logs;
+pub mod migration;
 pub mod models;
 pub mod paths;
 mod ports;
@@ -433,6 +434,9 @@ pub fn run(
             preview_command,
             estimate_vram_fit,
             fit_context_to_vram_cmd,
+            preview_model_migration,
+            start_model_migration,
+            cancel_model_migration,
             preferences,
             window::apply_window_scale,
             local_model,
@@ -870,4 +874,58 @@ fn fit_context_to_vram_cmd(
     }
     mgr.save_model_profile(&app, target_id, model)?;
     Ok(safe_ctx)
+}
+
+fn migration_cancel_flag() -> &'static std::sync::Arc<std::sync::atomic::AtomicBool> {
+    static FLAG: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+        std::sync::OnceLock::new();
+    FLAG.get_or_init(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+}
+
+#[tauri::command]
+fn preview_model_migration(
+    mgr: State<'_, Arc<ServerManager>>,
+    target_dir: String,
+) -> Result<migration::MigrationPreview, String> {
+    let cfg = mgr.config_clone();
+    let target = std::path::PathBuf::from(target_dir.trim());
+    migration::preview_migration(&mgr.paths, &cfg, &target)
+}
+
+#[tauri::command]
+async fn start_model_migration(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    target_dir: String,
+    copy_files: bool,
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    use tauri::Emitter;
+
+    let cancel = Arc::clone(migration_cancel_flag());
+    cancel.store(false, Relaxed);
+
+    let paths = mgr.paths.clone();
+    let cfg = mgr.config_clone();
+    let target = std::path::PathBuf::from(target_dir.trim());
+    let app_emit = app.clone();
+
+    let updated_cfg = tokio::task::spawn_blocking(move || {
+        migration::execute_migration(&paths, &cfg, &target, copy_files, &cancel, |prog| {
+            let _ = app_emit.emit("model-migration-progress", prog);
+        })
+    })
+    .await
+    .map_err(|e| format!("Migration task panicked: {}", e))??;
+
+    mgr.paths.validate(&updated_cfg)?;
+    updated_cfg.save_atomic(&mgr.paths.config_path)?;
+    reload_config_file(app, mgr)?;
+    Ok(updated_cfg.general.models_dir)
+}
+
+#[tauri::command]
+fn cancel_model_migration() -> Result<(), String> {
+    migration_cancel_flag().store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }

@@ -1,7 +1,11 @@
 import {useState,useEffect} from "react"
 import {invoke} from "@tauri-apps/api/core"
+import {listen} from "@tauri-apps/api/event"
 import type {DiscoveredModel} from "../types"
 import {VisualFlagEditor,Preview} from "./VisualFlagEditor"
+type MigrationPreview={current_dir:string,current_free_bytes:number,target_dir:string,file_count:number,total_bytes:number,target_free_bytes:number,required_bytes:number,conflicts:string[],has_enough_space:boolean}
+type MigrationProgress={stage:string,current_file:string,file_index:number,file_total:number,bytes_copied:number,total_bytes:number,percent:number}
+const fmtGiB=(b:number)=>(b/1073741824).toFixed(1)+" GiB"
 type Settings={ui:{accent:string,scale:number,notify_on_ready:boolean},downloads:{download_connections:number,download_bandwidth_mbps:number,hf_token:string},args:string[]}
 function theme({accent,scale}:Settings["ui"]){
  if(!/^#[a-f0-9]{6}$/i.test(accent))return
@@ -13,6 +17,14 @@ function theme({accent,scale}:Settings["ui"]){
 }
 export function Preferences({visible,model,error}:{visible:boolean,model?:DiscoveredModel,error:(s:string)=>void}){
  const [settings,set]=useState<Settings>(),[note,msg]=useState("")
+ const [targetDir,setTargetDir]=useState(""),[migPreview,setMigPreview]=useState<MigrationPreview|null>(null)
+ const [migProg,setMigProg]=useState<MigrationProgress|null>(null),[migBusy,setMigBusy]=useState(false),[copyModels,setCopyModels]=useState(true)
+ useEffect(()=>{
+  let active=true
+  let unlisten:(()=>void)|undefined
+  listen<MigrationProgress>("model-migration-progress",e=>{if(active)setMigProg(e.payload)}).then(fn=>{if(active)unlisten=fn;else fn()})
+  return ()=>{active=false;unlisten?.()}
+ },[])
  async function action(action:string){
  try{
  const prevScale=settings?.ui.scale
@@ -51,5 +63,24 @@ export function Preferences({visible,model,error}:{visible:boolean,model?:Discov
  <VisualFlagEditor model={model} label="OOM fallback" args={args} change={args=>set({...settings,args})}/>
  <Preview fallback={args}/>
  <div className="row"><button onClick={()=>action("save")}>Save Settings</button><button onClick={()=>action("snapshot")}>Snapshot Saved Config</button><button onClick={()=>action("restore")}>Restore Snapshot</button>{note}</div>
+ <details className="editor">
+  <summary>Model Storage Relocation (Non-Destructive)</summary>
+  <div className="row">
+   <input className="flex-1 font-mono" placeholder="New absolute models directory (e.g. D:\AI-Models)" value={targetDir} onChange={e=>{setTargetDir(e.target.value);setMigPreview(null)}} disabled={migBusy}/>
+   <button disabled={migBusy||!targetDir.trim()} onClick={async()=>{try{setMigPreview(await invoke<MigrationPreview>("preview_model_migration",{targetDir}))}catch(e){error(String(e))}}}>Preview</button>
+  </div>
+  {migPreview&&<div className="flex flex-col gap-1.5 text-xs text-[#9AA1AE]">
+   <div className="font-mono">Current: {migPreview.current_dir} ({fmtGiB(migPreview.current_free_bytes)} free)</div>
+   <div className="font-mono">Target: {migPreview.target_dir} ({fmtGiB(migPreview.target_free_bytes)} free · {migPreview.file_count} GGUFs · {fmtGiB(migPreview.total_bytes)})</div>
+   {migPreview.conflicts.length>0&&<div className="text-[#FFB020]">{migPreview.conflicts.length} existing file(s) in target will be overwritten after verification.</div>}
+   {copyModels&&!migPreview.has_enough_space&&<div className="text-[#FF6B63]">Insufficient free disk space on target drive (need {fmtGiB(migPreview.required_bytes)}).</div>}
+   <div className="row">
+    <label><input type="checkbox" checked={copyModels} disabled={migBusy} onChange={e=>setCopyModels(e.target.checked)}/> Copy &amp; SHA-256 verify existing GGUFs (originals kept untouched)</label>
+    <button disabled={migBusy||(copyModels&&!migPreview.has_enough_space)} onClick={async()=>{setMigBusy(true);setMigProg(null);try{const dest=await invoke<string>("start_model_migration",{targetDir:migPreview.target_dir,copyFiles:copyModels});msg(`Models directory updated to ${dest} (originals preserved)`);setMigPreview(null);setTargetDir("")}catch(e){error(String(e))}finally{setMigBusy(false)}}}>Relocate Models Directory</button>
+    {migBusy&&<button onClick={()=>invoke("cancel_model_migration").catch(()=>{})}>Cancel</button>}
+   </div>
+  </div>}
+  {migProg&&migBusy&&<div className="text-xs font-mono mt-1">{migProg.stage} {migProg.file_index}/{migProg.file_total} · {migProg.current_file} · {migProg.percent}%<progress className="w-full" max={100} value={migProg.percent}/></div>}
+ </details>
  </section>
 }
