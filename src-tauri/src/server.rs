@@ -172,19 +172,22 @@ pub fn assemble_server_args(
         append_dedup_layer(&mut pairs, &["--lora".to_string(), resolved_lora]);
     }
 
+    append_dedup_layer(&mut pairs, &model.extra_args);
+
+    if use_fallback {
+        append_dedup_layer(&mut pairs, &cfg.fallback.oom_extra_args);
+    }
+
+    // Enforce managed portable --slot-save-path after all user/preset/fallback layers,
+    // stripping both space-separated and equals forms.
+    crate::flag_codec::remove_flag(&mut pairs, "--slot-save-path");
     if cfg.general.kv_cache_persistence {
         let slots_dir = paths
             .resolve_path(&cfg.general.cache_dir)
             .join("slots")
             .to_string_lossy()
             .into_owned();
-        append_dedup_layer(&mut pairs, &["--slot-save-path".to_string(), slots_dir]);
-    }
-
-    append_dedup_layer(&mut pairs, &model.extra_args);
-
-    if use_fallback {
-        append_dedup_layer(&mut pairs, &cfg.fallback.oom_extra_args);
+        pairs.push(("--slot-save-path".to_string(), Some(slots_dir)));
     }
 
     let mut out = Vec::with_capacity(pairs.len() * 2);
@@ -522,6 +525,7 @@ impl ServerManager {
                 .paths
                 .resolve_path(&cfg.general.cache_dir)
                 .join("slots");
+            self.paths.check_write(&slots_dir)?;
             let _ = std::fs::create_dir_all(&slots_dir);
         }
         let log_pair =
@@ -1127,6 +1131,7 @@ impl ServerManager {
                     .paths
                     .resolve_path(&guard.config.general.cache_dir)
                     .join("slots");
+                self.paths.check_write(&slots_dir)?;
                 let _ = std::fs::create_dir_all(&slots_dir);
             }
             guard.config.save_atomic(&self.paths.config_path)?;

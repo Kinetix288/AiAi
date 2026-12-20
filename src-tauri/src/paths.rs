@@ -116,6 +116,9 @@ impl PortablePaths {
     }
 
     pub fn check_write(&self, path: &Path) -> Result<(), String> {
+        if Self::is_link_or_reparse(&self.root) {
+            return Err("Portable root must not be a symbolic link or junction".into());
+        }
         let root = self.root.canonicalize().map_err(|e| e.to_string())?;
         if !path.starts_with(&self.root)
             || path
@@ -123,6 +126,16 @@ impl PortablePaths {
                 .any(|p| p == std::path::Component::ParentDir)
         {
             return Err("Destination outside portable folder".into());
+        }
+        for anc in path.ancestors() {
+            if !anc.starts_with(&self.root) {
+                break;
+            }
+            if anc.exists() || std::fs::symlink_metadata(anc).is_ok() {
+                if Self::is_link_or_reparse(anc) {
+                    return Err("Destination contains a symbolic link or junction".into());
+                }
+            }
         }
         let ancestor = path
             .ancestors()
@@ -172,5 +185,68 @@ impl PortablePaths {
             self.check_write(&self.resolve_path(p))?
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aiai_paths_{}_{}", name, nanos));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rejects_external_absolute_paths_and_parent_traversal() {
+        let base = temp_dir("abs");
+        let root = base.join("portable");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let paths = PortablePaths::from_root(root.clone());
+        assert!(paths.check_write(&root.join("cache").join("slots")).is_ok());
+        assert!(paths.check_write(&outside.join("slots")).is_err());
+        assert!(paths.check_write(&root.join("cache").join("..").join("outside")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junction_redirecting_slots_outside_root() {
+        let base = temp_dir("junction");
+        let root = base.join("portable");
+        let outside = base.join("outside");
+        let cache = root.join("cache");
+        let slots_link = cache.join("slots");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                &slots_link.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let paths = PortablePaths::from_root(root.clone());
+        assert!(paths.check_write(&slots_link).is_err());
+        assert!(paths.check_write(&slots_link.join("slot0.bin")).is_err());
+
+        let _ = std::fs::remove_dir(&slots_link);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

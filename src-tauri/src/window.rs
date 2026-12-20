@@ -77,6 +77,7 @@ pub fn open_or_focus_dashboard(app: &AppHandle, paths: &PortablePaths) {
             ));
         }
         let handle = app.clone();
+        let guard_paths = paths.clone();
         let last = std::sync::Mutex::new(state);
         win.on_window_event(move |event| {
             if matches!(
@@ -96,8 +97,10 @@ pub fn open_or_focus_dashboard(app: &AppHandle, paths: &PortablePaths) {
                             b.height = size.height;
                         }
                     }
-                    if let Ok(data) = serde_json::to_vec(&*b) {
-                        let _ = std::fs::write(&path, data);
+                    if guard_paths.check_write(&path).is_ok() {
+                        if let Ok(data) = serde_json::to_vec(&*b) {
+                            let _ = std::fs::write(&path, data);
+                        }
                     }
                 }
             }
