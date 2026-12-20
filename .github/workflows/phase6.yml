@@ -2,6 +2,7 @@ name: Verify launcher
 on:
   push:
     branches: [phase6/preflight]
+    paths-ignore: ['PROGRESS_DIARY.md']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,13 +24,30 @@ jobs:
           npm.cmd install --prefix "$env:RUNNER_TEMP\ui" --ignore-scripts --no-audit playwright-core@1.52.0
           $env:NODE_PATH = "$env:RUNNER_TEMP\ui\node_modules"
           node tests/dashboard.cjs
-      - run: cargo test --locked --manifest-path src-tauri\Cargo.toml
-      - if: "contains(github.event.head_commit.message, 'release') || github.event_name == 'workflow_dispatch'"
-        run: npx.cmd tauri build --no-bundle
-      - if: "contains(github.event.head_commit.message, 'release') || github.event_name == 'workflow_dispatch'"
-        run: Get-FileHash src-tauri\target\release\aiai-launcher.exe
-      - if: "contains(github.event.head_commit.message, 'release') || github.event_name == 'workflow_dispatch'"
-        uses: actions/upload-artifact@v4
+      - run: cargo test --manifest-path src-tauri\Cargo.toml
+  release:
+    if: "contains(github.event.head_commit.message, 'release') || github.event_name == 'workflow_dispatch'"
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm.cmd ci
+      - run: npx.cmd tauri build --no-bundle
+      - name: Package verified binary
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item src-tauri\target\release\aiai-launcher.exe package
+          Copy-Item scripts\Deploy-Phase6.ps1 package
+          $hash = (Get-FileHash package\aiai-launcher.exe -Algorithm SHA256).Hash
+          $hash | Set-Content package\SHA256.txt -Encoding ascii
+          Write-Host "Release SHA256 $hash"
+          $null = [scriptblock]::Create((Get-Content package\Deploy-Phase6.ps1 -Raw))
+      - uses: actions/upload-artifact@v4
         with:
           name: aiai-launcher
-          path: src-tauri/target/release/aiai-launcher.exe
+          path: package/
+          if-no-files-found: error

@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Slice 7 checkpoint. 16 modules and browser smoke script parsed. Windows CI through Slice 2 passed 35 Rust tests. Slice 6 TypeScript passed.
+Slice 8 checkpoint. Windows Slice 4 passed 37 tests. Slice 7 passed TypeScript, Vite and all 15 Edge layout cases. Final verification in progress.
 
 ## Completed Slices
 
@@ -15,6 +15,7 @@ Slice 7 checkpoint. 16 modules and browser smoke script parsed. Windows CI throu
 - 2026-12-20 03:33 CET — Slice 5 — Duplicate and reorder presets. Files: config.rs hf_importer.rs models.rs server.rs src/types.ts ModelProfileModal.tsx, PROGRESS_DIARY.md.
 - 2026-12-20 03:35 CET — Slice 6 — Sequential model download queue. Files: queue.rs server.rs lib.rs src/App.tsx src/types.ts ImportModelTab.tsx, PROGRESS_DIARY.md.
 - 2026-12-20 03:38 CET — Slice 7 — Dashboard shortcuts, modal escape and responsive spacing. Files: src/App.tsx src/index.css ModelProfileModal.tsx CommandPalette.tsx StorageTab.tsx LogsTab.tsx tests/dashboard.cjs .github/workflows/phase6.yml, PROGRESS_DIARY.md.
+- 2026-12-20 03:40 CET — Slice 8 — Windows release verification and portable installer. Files: benchmark.rs server.rs diagnostics.rs .github/workflows/phase6.yml scripts/Deploy-Phase6.ps1, PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -30,11 +31,12 @@ Slice 7 checkpoint. 16 modules and browser smoke script parsed. Windows CI throu
 - An explicit order list keeps existing map-based TOML compatible. The console and tray consume the same ordered model snapshot. Clones have independent args and LoRA settings.
 - One Rust worker owns the session queue across dashboard closure. Pending items are in memory. Partial payloads keep Phase 5 disk resume semantics. A failed job does not block the rest.
 - CI uses isolated Playwright Core with Edge against built assets and mocked Tauri, no app dependency. Test 1040x700 at 100%, 110% and 125%.
+- Tests were added alongside each slice. Final Windows jobs build and verify in parallel. Package deploy script checks SHA-256 before copying, after staging and after atomic replacement, preserving the previous executable in portable cache.
 
 ## Known Issues / Broken State
 
-Windows CI pending. No local Windows deployment access.
+This workspace cannot access the user's Windows drive. The GitHub artifact is not a local installation.
 
 ## Next Exact Step
 
-Review Edge smoke output and repair any clipping before release verification.
+Review both Windows jobs and logs, record test totals and release hash, then verify installed SHA-256 on the target Windows PC.

@@ -114,3 +114,14 @@ fn report_masks_tokens_and_empty_keys() {
     cfg.network.lan_api_key.clear();
     assert_eq!(redact("clean", &cfg), "clean");
 }
+
+#[test]
+fn exports_are_confined_to_portable_logs() {
+    let root = std::env::temp_dir().join(format!("export-{}",rand::random::<u64>()));
+    fs::create_dir(&root).unwrap();
+    let paths = PortablePaths::from_root(root.clone());
+    let saved = export(&paths,"diagnostics","txt","safe").unwrap();
+    assert_eq!(std::path::Path::new(&saved).parent().unwrap(),root.join("logs"));
+    assert_eq!(fs::read_to_string(&saved).unwrap(),"safe");
+    fs::remove_dir_all(root).unwrap();
+}

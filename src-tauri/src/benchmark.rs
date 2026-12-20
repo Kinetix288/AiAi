@@ -363,3 +363,16 @@ fn escapes_csv() {
     assert_eq!(csv_cell("a,\"b\"\nc"), "\"a,\"\"b\"\"\nc\"");
     assert_eq!(csv_cell("=1+1"), "\"'=1+1\"");
 }
+
+#[test]
+fn fastest_run_is_scoped_to_model_and_preset() {
+    let mut history = BenchmarkHistory::default();
+    for (model, preset, speed) in [("a","x",9.), ("a","x",11.), ("b","x",8.), ("a","y",6.), ("a","x",11.)] {
+        history.append_with_delta(BenchmarkHistoryEntry {
+            timestamp: "2026-12-20".into(), llama_build: "b1".into(),
+            model_id: model.into(), model_name: "Example".into(), preset: preset.into(),
+            prefill_tps: 100., gen_tps: speed, mtp_acceptance_pct: None, delta_gen_tps: None,
+        });
+    }
+    assert_eq!(history.best_indices(), std::collections::HashSet::from([2,3,4]));
+}

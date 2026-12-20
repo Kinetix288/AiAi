@@ -2408,3 +2408,11 @@ fn safe_launch_is_transient() {
     assert!(!args.contains("draft-mtp"));
     assert_eq!(profile, before);
 }
+
+#[test]
+fn tray_activity_is_unknown_when_metrics_are_missing() {
+    assert_eq!(parse_activity("# HELP test\n"), None);
+    assert_eq!(parse_activity("llamacpp:requests_processing 1\nllamacpp:tokens_predicted_total 64\n"),
+        Some((true, "64/".into())));
+    assert_eq!(parse_activity("llamacpp:requests_processing 0").unwrap().0, false);
+}
