@@ -65,9 +65,9 @@ jobs:
           ## AIAI Launcher $tag
 
           ### Silent / Unattended Install
-          ````powershell
-          "$name" /S /MODELSDIR=D:\AI-Models /D=E:\AIAI
-          ````
+          ``````powershell
+          & ".\$name" /S /MODELSDIR=D:\AI-Models /D=E:\Apps\AiAi
+          ``````
           > **Note:** Per NSIS CLI rules, ``/D=<install_dir>`` **must** be the final unquoted argument on the command line.
 
           ### Checksum
