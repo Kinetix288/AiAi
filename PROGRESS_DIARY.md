@@ -2,10 +2,15 @@
 
 ## Current Status
 
-**Custom NSIS installer built on branch `feat/custom-installer`** (branched from `main` at `736e74c`). `E:\AIAI\aiai-launcher.exe` was **not** modified.
+**Custom NSIS installer smoke-tested & merged to `main` (`c0554fe`).** All isolated installer checks passed; `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`) remained untouched.
 
 - Installer output: `E:\Antigravity\aiai-launcher\src-tauri\target\release\bundle\nsis\AIAI Launcher_0.1.0_x64-setup.exe` (2.72 MiB)
 - Installer SHA-256: `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`
+- Isolated smoke tests (`E:\Temp\aiai-inst-test` + `E:\Temp\aiai-models-test`, cleaned up afterward):
+  - Silent fresh install (`/S /MODELSDIR=... /D=...`): **PASS** (`exit 0`, marker written)
+  - First-run marker consumption (`PID 20768`, alive 5s): **PASS** (`config.toml` created with `models_dir = 'E:\Temp\aiai-models-test'`, marker removed)
+  - Upgrade safety (re-run installer with different `/MODELSDIR`): **PASS** (`config.toml` SHA-256 unchanged, marker not recreated)
+  - Non-destructive uninstall (`uninstall.exe /S`): **PASS** (`aiai-launcher.exe` removed, `keep.gguf` and `config.toml` preserved)
 - `npx.cmd tsc --noEmit`: passed (0 errors)
 - `npm.cmd run build`: passed (0 warnings)
 - `cargo test --manifest-path src-tauri\Cargo.toml`: **65 passed, 0 failed, 0 ignored, 0 warnings**
@@ -48,6 +53,7 @@ Previous baseline: Deployed & merged to `main` (`d172f73` / `736e74c`, live SHA-
 - 2026-12-20 22:27 CET — VRAM & Context-Fit Guardrail implemented on `feat/vram-context-guardrail`. Files: vram_fit.rs lib.rs src/types.ts src/components/VramFitBar.tsx src/components/ModelProfileModal.tsx src/App.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (62 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 - 2026-12-20 22:50 CET — Deployed `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` to `E:\AIAI\aiai-launcher.exe` (backup: `E:\AIAI\aiai-launcher.exe.20261220-225031.bak`, alive PID 13208). Added `mmproj`/partial `-ngl` test (`de8c11f`, 63/63 passing). Merged into `main` (`d172f73`).
 - 2026-12-20 22:58 CET — Custom NSIS installer implemented on `feat/custom-installer`. Files: main.rs paths.rs config.rs tauri.conf.json windows/installer-hooks.nsh, PROGRESS_DIARY.md. `tsc`, `build`, `cargo test` (65 passed, 0 failed, 0 warnings), and `npx.cmd tauri build --bundles nsis` (0 warnings) passed. Installer SHA-256: `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`.
+- 2026-12-20 23:01 CET — Isolated NSIS installer smoke tests all passed (fresh install, marker consumption, upgrade safety, non-destructive uninstall, `E:\AIAI` untouched). Merged `feat/custom-installer` into `main` (`c0554fe`) and pushed to `origin/main`.
 
 ## Decisions & Gotchas
 
@@ -86,4 +92,4 @@ The cloud runner cannot reach the user's Windows E: drive. Installed binary hash
 
 ## Next Exact Step
 
-Test `AIAI Launcher_0.1.0_x64-setup.exe` in a disposable folder (fresh install with custom model dir, upgrade preserving existing `config.toml`, and non-destructive uninstall). Do not overwrite `E:\AIAI\aiai-launcher.exe` until verified.
+`main` is up to date with Phase 6, all 11 audit fixes, Proportional Window Scaling, VRAM & Context-Fit Guardrail, and the verified Custom NSIS Installer (`47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`). Run remaining manual GUI/hardware checks on `E:\AIAI\aiai-launcher.exe` when convenient.
