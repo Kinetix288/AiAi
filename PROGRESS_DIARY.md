@@ -2,7 +2,7 @@
 
 ## Current Status
 
-**v0.1.0 released & Phase 2 installer polish complete on `main`.** `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`) remained untouched.
+**Autonomous improvement loop (Phases 1–3) complete on `main`.** `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`) remained untouched.
 
 - GitHub Release `v0.1.0` (tag on `9654e66`): https://github.com/Kinetix288/AiAi/releases/tag/v0.1.0
   - Asset: `AIAI Launcher_0.1.0_x64-setup.exe` (2,851,318 bytes, SHA-256 `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`)
@@ -48,6 +48,7 @@
 - 2026-12-20 23:01 CET — Isolated NSIS installer smoke tests all passed (fresh install, marker consumption, upgrade safety, non-destructive uninstall, `E:\AIAI` untouched). Merged `feat/custom-installer` into `main` (`c0554fe`) and pushed to `origin/main`.
 - 2026-12-20 23:04 CET — Phase 1: Tagged `v0.1.0` on `9654e66`, pushed tag, and published GitHub Release (`https://github.com/Kinetix288/AiAi/releases/tag/v0.1.0`) with `AIAI Launcher_0.1.0_x64-setup.exe`.
 - 2026-12-20 23:05 CET — Phase 2 (`feat/installer-polish`): Added `README.md` (install modes, custom models dir, silent CLI `/D=` ordering rule, non-destructive uninstall) and `load_or_create_ignores_invalid_or_overlapping_installer_marker` test. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
+- 2026-12-20 23:06 CET — Phase 3 (`chore/health-audit`): Fixed remaining hardcoded `E:\AIAI` root in `win32_process::open_web_ui` (now uses active `PortablePaths`) and updated `diagnostics::health_check` to validate external `models_dir` with `check_models_dir` and generic `"Install drive"` disk-space label. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
 
 ## Decisions & Gotchas
 

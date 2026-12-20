@@ -791,7 +791,7 @@ impl ServerManager {
         self.emit_state(&app);
 
         if open_browser_on_ready {
-            let _ = win32_process::open_web_ui(&browser_cfg, port);
+            let _ = win32_process::open_web_ui(&browser_cfg, port, &self.paths);
         }
 
         // Non-blocking post-launch update check (after /health == 200)
@@ -997,7 +997,7 @@ impl ServerManager {
 
         match status {
             ServerStateKind::Ready | ServerStateKind::Generating => {
-                win32_process::open_web_ui(&browser_cfg, port)
+                win32_process::open_web_ui(&browser_cfg, port, &self.paths)
             }
             ServerStateKind::Loading => Ok(()),
             ServerStateKind::Sleeping | ServerStateKind::Error => {
