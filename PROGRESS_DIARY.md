@@ -2,21 +2,21 @@
 
 ## Current State & Resume Pointer
 
-- **Active branch**: `chore/release-workflow` (branched from `main` after Phase 4 merge)
-- **Working tree**: Starting Phase 5 (`chore/release-workflow`); `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched
-- **Current phase & exact next unchecked step**: Phase 4 (`feat/launcher-updates`) verified & merged → Start **Phase 5 (`chore/release-workflow`)**: add `.github/workflows/release.yml` (tag-triggered `v*` + `workflow_dispatch` dry-run), `.github/workflows/ci.yml` (PR/push CI), document release flow in `README.md`, validate YAML, verify, merge, and push.
+- **Active branch**: `main` (Phase 5 merged; starting Phase 6 full integration sweep & final NSIS build)
+- **Working tree**: Clean after Phase 5 merge (`E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched)
+- **Current phase & exact next unchecked step**: Phase 5 (`chore/release-workflow`) merged → Run **Phase 6**: audit all new code paths for dead code/unused imports/hardcoded `E:\AIAI`, run full `tsc` + `npm run build` + `cargo test` (0 warnings), build final release NSIS installer, record path/size/SHA-256 in `PROGRESS_DIARY.md`, and push `origin/main`.
 - **Last passing verification**:
   - `npx.cmd tsc --noEmit`: 0 errors
   - `npm.cmd run build`: 0 warnings
   - `cargo test --manifest-path src-tauri\Cargo.toml`: **76 passed, 0 failed, 0 ignored, 0 warnings**
-  - `npx.cmd tauri build --bundles nsis` (Phase 3): 0 warnings (SHA-256 `A3A84296C9B7C589098D579589FA2048C7418EEA2D23FF112D0F273B82FCF046`); isolated smoke tests under `E:\Temp\aiai-loop-test\` all PASS.
 - **Key decisions / quirks**:
   - `gguf.rs` uses a 16 MiB bounded prefix reader with zero extra dependencies; skips large token arrays without allocating and handles per-layer `head_count_kv` arrays.
   - `migration.rs` streams copy to `.migrate.part`, verifies SHA-256 against source bytes, cleans `.migrate.part` on cancel/failure, updates `config.toml` only after all files verify, and **never** deletes source files.
   - `installer-hooks.nsh` defines a native pre-extraction `nsDialogs` page (`ModelsDirPageCreate`/`ModelsDirPageLeave`) with live `${DriveSpace}` free-space warning (< 10 GiB), overlap rejection, and auto-skip on `/S` or existing `config.toml`.
   - `updates.rs` compares strict semver (`parse_semver`/`is_newer_semver`, stable > prerelease, never recommends prerelease over stable) and surfaces non-intrusive update banner in `App.tsx` with release notes link + SHA-256 display (no auto-install).
+  - `.github/workflows/ci.yml` and `release.yml` pin Node 24 action SHAs (`checkout@v7.0.1`, `upload-artifact@v7.0.2`); `release.yml` defaults `workflow_dispatch` to `dry_run: true` and publishes draft releases on `v*` tags.
   - NSIS `/D=<install_dir>` must always be the final unquoted CLI argument on silent installs (`/S /MODELSDIR=<path> /D=<dir>`).
-- **Active blockers**: `github.com:443` had a transient connection timeout on Phase 2/3 push; retrying push after Phase 5/6.
+- **Active blockers**: `github.com:443` had a transient timeout earlier; retrying `git push origin main` in Phase 6.
 
 ## Current Status
 
@@ -71,6 +71,7 @@
 - 2026-12-20 23:12 CET — v0.2.0 Phase 2 (`feat/model-dir-migration`): Added non-destructive `migration.rs` (overlap validation, live free space check, streaming `.migrate.part` copy + SHA-256 verification, mid-copy cancel cleanup, atomic `config.toml` + `model_path` rewrite, originals preserved), registered `preview_model_migration`/`start_model_migration`/`cancel_model_migration` in `lib.rs`, and added compact relocation UI in `Preferences.tsx`. `tsc`, `build`, `cargo test` (**74 passed**, +3 tests, 0 warnings).
 - 2026-12-20 23:16 CET — v0.2.0 Phase 3 (`feat/nsis-wizard-page`): Upgraded `installer-hooks.nsh` to pre-extraction `nsDialogs` Model Storage wizard page with Browse, live `${DriveSpace}` free-space warning (< 10 GiB), overlap validation, silent `/MODELSDIR=` support, and upgrade/uninstall preservation. Rebuilt NSIS installer (`A3A84296C9B7C589098D579589FA2048C7418EEA2D23FF112D0F273B82FCF046`, 0 warnings) and passed all isolated smoke tests in `E:\Temp\aiai-loop-test\`.
 - 2026-12-20 23:18 CET — v0.2.0 Phase 4 (`feat/launcher-updates`): Added `LauncherUpdateInfo`, strict semver comparison (`parse_semver`/`is_newer_semver`), `match_launcher_installer_asset`, offline/rate-limit handling in `updates.rs`, and non-intrusive update banner with Release Notes link & SHA-256 in `App.tsx`. `tsc`, `build`, `cargo test` (**76 passed**, +2 tests, 0 warnings).
+- 2026-12-20 23:19 CET — v0.2.0 Phase 5 (`chore/release-workflow`): Added `.github/workflows/ci.yml` (PR/main verification) and `.github/workflows/release.yml` (`v*` tag + `workflow_dispatch` dry-run NSIS bundling, `SHA256.txt`, draft GitHub Release), documented CI/Release flow in `README.md`, validated workflow YAML.
 
 ## Decisions & Gotchas
 
