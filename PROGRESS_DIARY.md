@@ -2,21 +2,13 @@
 
 ## Current Status
 
-**Custom NSIS installer smoke-tested & merged to `main` (`c0554fe`).** All isolated installer checks passed; `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`) remained untouched.
+**v0.1.0 released & Phase 2 installer polish complete on `main`.** `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`) remained untouched.
 
-- Installer output: `E:\Antigravity\aiai-launcher\src-tauri\target\release\bundle\nsis\AIAI Launcher_0.1.0_x64-setup.exe` (2.72 MiB)
-- Installer SHA-256: `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`
-- Isolated smoke tests (`E:\Temp\aiai-inst-test` + `E:\Temp\aiai-models-test`, cleaned up afterward):
-  - Silent fresh install (`/S /MODELSDIR=... /D=...`): **PASS** (`exit 0`, marker written)
-  - First-run marker consumption (`PID 20768`, alive 5s): **PASS** (`config.toml` created with `models_dir = 'E:\Temp\aiai-models-test'`, marker removed)
-  - Upgrade safety (re-run installer with different `/MODELSDIR`): **PASS** (`config.toml` SHA-256 unchanged, marker not recreated)
-  - Non-destructive uninstall (`uninstall.exe /S`): **PASS** (`aiai-launcher.exe` removed, `keep.gguf` and `config.toml` preserved)
+- GitHub Release `v0.1.0` (tag on `9654e66`): https://github.com/Kinetix288/AiAi/releases/tag/v0.1.0
+  - Asset: `AIAI Launcher_0.1.0_x64-setup.exe` (2,851,318 bytes, SHA-256 `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`)
 - `npx.cmd tsc --noEmit`: passed (0 errors)
 - `npm.cmd run build`: passed (0 warnings)
-- `cargo test --manifest-path src-tauri\Cargo.toml`: **65 passed, 0 failed, 0 ignored, 0 warnings**
-- `npx.cmd tauri build --bundles nsis`: **built cleanly with 0 warnings**
-
-Previous baseline: Deployed & merged to `main` (`d172f73` / `736e74c`, live SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`).
+- `cargo test --manifest-path src-tauri\Cargo.toml`: **66 passed, 0 failed, 0 ignored, 0 warnings**
 
 [Windows run 50572601513](https://github.com/Kinetix288/AiAi/actions/runs/50572601513) passed npx.cmd tsc --noEmit, npm.cmd run build, cargo test --manifest-path src-tauri\Cargo.toml (42 passed, 0 failed), and npx.cmd tauri build --no-bundle. Zero warnings in both final job logs. Edge with mocked Tauri measured zero horizontal overflow on all five tabs at 1040×700 and 100%, 110%, 125%.
 
@@ -54,6 +46,8 @@ Previous baseline: Deployed & merged to `main` (`d172f73` / `736e74c`, live SHA-
 - 2026-12-20 22:50 CET — Deployed `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` to `E:\AIAI\aiai-launcher.exe` (backup: `E:\AIAI\aiai-launcher.exe.20261220-225031.bak`, alive PID 13208). Added `mmproj`/partial `-ngl` test (`de8c11f`, 63/63 passing). Merged into `main` (`d172f73`).
 - 2026-12-20 22:58 CET — Custom NSIS installer implemented on `feat/custom-installer`. Files: main.rs paths.rs config.rs tauri.conf.json windows/installer-hooks.nsh, PROGRESS_DIARY.md. `tsc`, `build`, `cargo test` (65 passed, 0 failed, 0 warnings), and `npx.cmd tauri build --bundles nsis` (0 warnings) passed. Installer SHA-256: `47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`.
 - 2026-12-20 23:01 CET — Isolated NSIS installer smoke tests all passed (fresh install, marker consumption, upgrade safety, non-destructive uninstall, `E:\AIAI` untouched). Merged `feat/custom-installer` into `main` (`c0554fe`) and pushed to `origin/main`.
+- 2026-12-20 23:04 CET — Phase 1: Tagged `v0.1.0` on `9654e66`, pushed tag, and published GitHub Release (`https://github.com/Kinetix288/AiAi/releases/tag/v0.1.0`) with `AIAI Launcher_0.1.0_x64-setup.exe`.
+- 2026-12-20 23:05 CET — Phase 2 (`feat/installer-polish`): Added `README.md` (install modes, custom models dir, silent CLI `/D=` ordering rule, non-destructive uninstall) and `load_or_create_ignores_invalid_or_overlapping_installer_marker` test. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
 
 ## Decisions & Gotchas
 
