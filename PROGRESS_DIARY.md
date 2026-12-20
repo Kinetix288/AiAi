@@ -2,19 +2,20 @@
 
 ## Current State & Resume Pointer
 
-- **Active branch**: `main` (merging `feat/model-dir-migration`; next branch: `feat/nsis-wizard-page`)
-- **Latest base commit**: `b815bfb` (Phase 1 merged) → Phase 2 merge next
-- **Working tree**: Clean after Phase 2 merge (`E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched)
-- **Current phase & exact next unchecked step**: Phase 2 (`feat/model-dir-migration`) verified & merging → Start **Phase 3 (`feat/nsis-wizard-page`)**: upgrade `src-tauri/windows/installer-hooks.nsh` to a native `nsDialogs` pre-install wizard page with Browse + live free-space guard (< 10 GiB warning), rebuild NSIS installer, and run isolated smoke tests in `E:\Temp\aiai-loop-test\`.
+- **Active branch**: `feat/launcher-updates` (branched from `main` after Phase 3 merge)
+- **Working tree**: Starting Phase 4 (`feat/launcher-updates`); `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched
+- **Current phase & exact next unchecked step**: Phase 3 (`feat/nsis-wizard-page`) verified & merged → Start **Phase 4 (`feat/launcher-updates`)**: extend `updates.rs` to query latest `Kinetix288/AiAi` GitHub Release with strict semver comparison, extract NSIS installer asset + SHA-256 digest, handle offline/rate-limit cleanly, surface non-intrusive UI badge/banner in `src/App.tsx`, and add unit tests.
 - **Last passing verification**:
   - `npx.cmd tsc --noEmit`: 0 errors
   - `npm.cmd run build`: 0 warnings
   - `cargo test --manifest-path src-tauri\Cargo.toml`: **74 passed, 0 failed, 0 ignored, 0 warnings**
+  - `npx.cmd tauri build --bundles nsis`: 0 warnings (SHA-256 `A3A84296C9B7C589098D579589FA2048C7418EEA2D23FF112D0F273B82FCF046`); isolated smoke tests under `E:\Temp\aiai-loop-test\` all PASS.
 - **Key decisions / quirks**:
   - `gguf.rs` uses a 16 MiB bounded prefix reader with zero extra dependencies; skips large token arrays without allocating and handles per-layer `head_count_kv` arrays.
   - `migration.rs` streams copy to `.migrate.part`, verifies SHA-256 against source bytes, cleans `.migrate.part` on cancel/failure, updates `config.toml` only after all files verify, and **never** deletes source files.
+  - `installer-hooks.nsh` defines a native pre-extraction `nsDialogs` page (`ModelsDirPageCreate`/`ModelsDirPageLeave`) with live `${DriveSpace}` free-space warning (< 10 GiB), overlap rejection, and auto-skip on `/S` or existing `config.toml`.
   - NSIS `/D=<install_dir>` must always be the final unquoted CLI argument on silent installs (`/S /MODELSDIR=<path> /D=<dir>`).
-- **Active blockers**: None.
+- **Active blockers**: None (retrying `git push origin main` after Phase 3 merge).
 
 ## Current Status
 
@@ -67,6 +68,7 @@
 - 2026-12-20 23:06 CET — Phase 3 (`chore/health-audit`): Fixed remaining hardcoded `E:\AIAI` root in `win32_process::open_web_ui` (now uses active `PortablePaths`) and updated `diagnostics::health_check` to validate external `models_dir` with `check_models_dir` and generic `"Install drive"` disk-space label. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
 - 2026-12-20 23:10 CET — v0.2.0 Phase 1 (`feat/gguf-vram-parser`): Added bounded zero-dep GGUF v2/v3 header parser (`gguf.rs`) and wired exact per-layer K/V cache math + native `context_length` overflow warning + `gguf_exact`/`heuristic_fallback` indicator into `vram_fit.rs`, `lib.rs`, `types.ts`, and `VramFitBar.tsx`. `tsc`, `build`, `cargo test` (**71 passed**, +5 tests, 0 warnings).
 - 2026-12-20 23:12 CET — v0.2.0 Phase 2 (`feat/model-dir-migration`): Added non-destructive `migration.rs` (overlap validation, live free space check, streaming `.migrate.part` copy + SHA-256 verification, mid-copy cancel cleanup, atomic `config.toml` + `model_path` rewrite, originals preserved), registered `preview_model_migration`/`start_model_migration`/`cancel_model_migration` in `lib.rs`, and added compact relocation UI in `Preferences.tsx`. `tsc`, `build`, `cargo test` (**74 passed**, +3 tests, 0 warnings).
+- 2026-12-20 23:16 CET — v0.2.0 Phase 3 (`feat/nsis-wizard-page`): Upgraded `installer-hooks.nsh` to pre-extraction `nsDialogs` Model Storage wizard page with Browse, live `${DriveSpace}` free-space warning (< 10 GiB), overlap validation, silent `/MODELSDIR=` support, and upgrade/uninstall preservation. Rebuilt NSIS installer (`A3A84296C9B7C589098D579589FA2048C7418EEA2D23FF112D0F273B82FCF046`, 0 warnings) and passed all isolated smoke tests in `E:\Temp\aiai-loop-test\`.
 
 ## Decisions & Gotchas
 
