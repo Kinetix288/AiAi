@@ -102,6 +102,8 @@ pub struct ActiveConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelConfig {
     #[serde(default)]
+    pub preset_order: Vec<String>,
+    #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
     pub note: String,
@@ -246,6 +248,7 @@ impl AppConfig {
         models.insert(
             "qwen4-heretic-v3".to_string(),
             ModelConfig {
+                preset_order: Vec::new(),
                 pinned: false,
                 note: String::new(),
                 display_name: "Qwen4-35B-A3B Heretic v3".to_string(),
@@ -557,4 +560,30 @@ fn snapshot_ui_roundtrip() {
         .unwrap();
     assert_eq!(cfg, AppConfig::load_from_file(&live).unwrap());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+impl ModelConfig {
+    // Older TOML only has the map. Retain its stable order for unlisted entries.
+    pub fn ordered_presets(&self) -> Vec<String> {
+        let mut order = Vec::new();
+        for name in self.preset_order.iter().chain(self.presets.keys()) {
+            if self.presets.contains_key(name) && !order.contains(name) {
+                order.push(name.clone());
+            }
+        }
+        order
+    }
+}
+
+#[test]
+fn preset_order_handles_legacy_and_deleted_keys() {
+    let mut m = AppConfig::default_for_root(&std::env::temp_dir()).models.into_values().next().unwrap();
+    let mut names = m.ordered_presets();
+    names.reverse();
+    m.preset_order = vec!["missing".into(), names[0].clone(), names[0].clone()];
+    let order = m.ordered_presets();
+    assert_eq!(order.first(), names.first());
+    assert_eq!(order.len(), m.presets.len());
+    let saved = toml::to_string(&m).unwrap();
+    assert_eq!(toml::from_str::<ModelConfig>(&saved).unwrap().ordered_presets(), order);
 }

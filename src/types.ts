@@ -160,6 +160,7 @@ export interface PresetProfileConfig {
 }
 
 export interface ModelProfileConfig {
+  preset_order: string[];
   pinned:boolean; note:string;
   display_name: string;
   model_path: string;

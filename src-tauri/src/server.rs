@@ -1803,6 +1803,10 @@ impl ServerManager {
     pub fn get_model_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
         let guard = self.inner.lock().unwrap();
         models::resolve_model_config(&guard.config, &guard.models, model_id)
+            .map(|mut profile| {
+                profile.preset_order = profile.ordered_presets();
+                profile
+            })
             .ok_or_else(|| format!("Model '{}' not found", model_id))
     }
 
@@ -1815,6 +1819,7 @@ impl ServerManager {
         if profile.presets.is_empty() {
             return Err("Model must have at least one preset".to_string());
         }
+        profile.preset_order = profile.ordered_presets();
         profile.display_name = profile.display_name.trim().to_string();
         if profile.display_name.is_empty() {
             profile.display_name = model_id.clone();
@@ -1830,7 +1835,7 @@ impl ServerManager {
             if guard.config.active.model == model_id
                 && !profile.presets.contains_key(&guard.config.active.preset)
             {
-                if let Some(first_preset) = profile.presets.keys().next() {
+                if let Some(first_preset) = profile.preset_order.first() {
                     guard.config.active.preset = first_preset.clone();
                 }
             }

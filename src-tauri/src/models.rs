@@ -172,7 +172,7 @@ pub fn scan_models(
         let norm = normalize_path_key(&primary_path);
         if let Some((cfg_id, mc)) = config_by_path.get(&norm) {
             matched_config_ids.insert((*cfg_id).clone());
-            let mut presets: Vec<String> = mc.presets.keys().cloned().collect();
+            let mut presets: Vec<String> = mc.ordered_presets();
             if presets.is_empty() {
                 presets.push("default".to_string());
             }
@@ -235,7 +235,7 @@ pub fn scan_models(
         let norm = normalize_path_key(&file);
         if let Some((cfg_id, mc)) = config_by_path.get(&norm) {
             matched_config_ids.insert((*cfg_id).clone());
-            let mut presets: Vec<String> = mc.presets.keys().cloned().collect();
+            let mut presets: Vec<String> = mc.ordered_presets();
             if presets.is_empty() {
                 presets.push("default".to_string());
             }
@@ -297,7 +297,7 @@ pub fn scan_models(
         if !matched_config_ids.contains(cfg_id) {
             let resolved = paths.resolve_path(&mc.model_path);
             let size = std::fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
-            let mut presets: Vec<String> = mc.presets.keys().cloned().collect();
+            let mut presets: Vec<String> = mc.ordered_presets();
             if presets.is_empty() {
                 presets.push("default".to_string());
             }
@@ -368,6 +368,7 @@ pub fn resolve_model_config(
     );
 
     Some(ModelConfig {
+        preset_order: Vec::new(),
         pinned: false,
         note: String::new(),
         display_name: dm.display_name.clone(),

@@ -712,6 +712,7 @@ pub fn build_imported_model_config(
     );
 
     ModelConfig {
+        preset_order: Vec::new(),
         pinned: false,
         note: String::new(),
         display_name: quant.display_name.clone(),

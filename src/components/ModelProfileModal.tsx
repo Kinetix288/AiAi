@@ -25,7 +25,7 @@ export function ModelProfileModal({
     invoke<ModelProfileConfig>("get_model_profile", { modelId })
       .then((p) => {
         setProfile(p);
-        if(!p.presets[initialPreset])setPreview(Object.keys(p.presets)[0]);
+        if(!p.presets[initialPreset])setPreview(p.preset_order[0]);
       })
       .catch((err) => {
         onError(String(err));
@@ -65,6 +65,7 @@ export function ModelProfileModal({
     if (!key || profile.presets[key]) return;
     setProfile({
       ...profile,
+      preset_order: [...profile.preset_order, key],
       presets: {
         ...profile.presets,
         [key]: { args: ["-c", "32768"], lora_path: "" },
@@ -74,12 +75,34 @@ export function ModelProfileModal({
     setNewPresetName("");
   }
 
+  function duplicate(key: string) {
+    if (!profile) return;
+    let copy = key + "_copy";
+    for (let n = 2; Object.hasOwn(profile.presets, copy); n++) copy = key + "_copy_" + n;
+    const preset_order = [...profile.preset_order];
+    preset_order.splice(preset_order.indexOf(key) + 1, 0, copy);
+    setProfile({...profile, preset_order, presets: {
+      ...profile.presets, [copy]: structuredClone(profile.presets[key])
+    }});
+    setPreview(copy);
+  }
+
+  function move(index: number, direction: -1 | 1) {
+    if (!profile) return;
+    const preset_order = [...profile.preset_order];
+    const target = index + direction;
+    if (target < 0 || target >= preset_order.length) return;
+    [preset_order[index], preset_order[target]] = [preset_order[target], preset_order[index]];
+    setProfile({...profile, preset_order});
+  }
+
   function handleRemovePreset(key: string) {
     if (!profile || Object.keys(profile.presets).length <= 1) return;
     const nextPresets = { ...profile.presets };
     delete nextPresets[key];
-    if(preview===key)setPreview(Object.keys(nextPresets)[0]);
-    setProfile({ ...profile, presets: nextPresets });
+    const preset_order = profile.preset_order.filter(k => k !== key);
+    if (preview === key) setPreview(preset_order[0]);
+    setProfile({ ...profile, preset_order, presets: nextPresets });
 
   }
 
@@ -195,7 +218,9 @@ export function ModelProfileModal({
                 </div>
               </div>
 
-              {Object.entries(profile.presets).map(([key, preset]) => (
+              {profile.preset_order.map((key, index) => {
+                const preset = profile.presets[key];
+                return (
                 <div
                   key={key}
                   className="rounded-lg bg-[#0B0C0E] border border-[#262930] p-3.5 flex flex-col gap-2.5"
@@ -204,6 +229,11 @@ export function ModelProfileModal({
                     <span className="font-mono text-[13px] font-semibold uppercase tracking-[0.06em] text-[var(--accent)]">
                       {key}
                     </span>
+                    <div className="tools row ml-auto">
+                      <button onClick={() => duplicate(key)}>Duplicate Preset</button>
+                      <button disabled={index === 0} onClick={() => move(index, -1)}>Move Up</button>
+                      <button disabled={index === profile.preset_order.length - 1} onClick={() => move(index, 1)}>Move Down</button>
+                    </div>
                     {Object.keys(profile.presets).length > 1 && (
                       <button
                         type="button"
@@ -241,12 +271,12 @@ export function ModelProfileModal({
                     </button>
                   </div>
                 </div>
-              ))}
+              ); })}
             </div>
           </div>
         )}
 
-{profile&&<div className="tools px-5"><select aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{Object.keys(profile.presets).map(k=><option key={k}>{k}</option>)}</select>
+{profile&&<div className="tools px-5"><select aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
 <Preview profile={profile} preset={preview}/>
 {running&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}</div>}
         {/* Modal Footer */}
