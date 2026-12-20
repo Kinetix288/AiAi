@@ -1,41 +1,47 @@
-# AIAI Launcher
+# AIAI Launcher v0.2.0
 
-Portable Windows 11 system-tray controller for local `llama-server` with AMD ROCm/HIP.
+A Windows 11 tray controller for a local `llama-server` with AMD ROCm/HIP. Closing the Dashboard destroys its WebView2 window. Reopen it from the tray. The Dashboard supports 100%, 110% and 125% scaling.
 
-- **Zero idle WebView2 RAM** when closed to the system tray (Dashboard window is created on demand and destroyed on close).
-- **Portable layout**: launcher-owned writes (`config.toml`, `logs/`, `cache/`, `cache/webview2/`, `llama-cpp-rocm/`) stay inside the install directory—zero writes to `C:\Users\...\AppData`.
-- **VRAM & Context-Fit Guardrail**: live segmented VRAM breakdown (Weights + Vision + KV Cache + ROCm overhead) with 1-click **Fit Context to VRAM** snapping across standard tiers.
-- **Proportional Window Scaling**: `100%` / `110%` / `125%` UI scaling resizes the native dashboard window proportionally with monitor work-area clamping.
+## Install or upgrade
 
-## Windows Installer & Storage Setup
+Download the x64 NSIS installer and `SHA256.txt` from [GitHub Releases](https://github.com/Kinetix288/AiAi/releases). Compare the full checksum before running setup.
 
-Download `AIAI Launcher_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/Kinetix288/AiAi/releases).
+```powershell
+Get-FileHash '.\AIAI Launcher_0.2.0_x64-setup.exe' -Algorithm SHA256
+```
 
-### Install Modes
+Choose a writable application directory for this user. The release build normally keeps `config.toml`, logs, cache, WebView2 data and the runtime beside the executable. Setting `AIAI_ROOT` overrides that location.
 
-1. **Interactive Wizard (Recommended)**
-   - Installs per-user (`currentUser`, no admin elevation required for custom folders like `E:\AIAI`).
-   - Lets you choose the **Application Install Directory** (e.g. `E:\AIAI`).
-   - On a fresh install (when no `config.toml` exists yet), prompts to keep AI models in `<install_dir>\models` or pick a **separate Model Storage Directory** on another drive (e.g. `D:\AI-Models`).
-   - On first launch, the launcher consumes the one-time `cache\install_models_dir.txt` marker, writes `config.toml` with your chosen `models_dir`, and deletes the marker.
+On a fresh install, choose the default `models` subfolder or a separate **Model Storage Directory**. Below 10 GiB free, the wizard warns and asks whether to continue. Choose **No** to change folders. Silent setup skips this check.
 
-2. **Silent / Unattended CLI Install**
-   ```powershell
-   "AIAI Launcher_0.2.0_x64-setup.exe" /S /MODELSDIR=D:\AI-Models /D=E:\AIAI
-   ```
-   > **Important NSIS ordering rule:** `/D=<install_dir>` **must** be the final argument on the command line and **must not** be wrapped in quotes, even if the path contains spaces.
+```powershell
+& '.\AIAI Launcher_0.2.0_x64-setup.exe' /S /MODELSDIR=D:\AI-Models /D=E:\Apps\AiAi
+```
 
-### Non-Destructive Upgrades & Uninstalls
+Keep `/D=` last and unquoted. On first launch the app reads `cache\install_models_dir.txt`, removes the readable marker and saves the selected folder to `config.toml`. An invalid choice falls back to the default. Use an absolute path without parent traversal, symlinks, junctions or overlap with cache, logs or the runtime.
 
-- **Upgrades**: Re-running the installer over an existing installation preserves `config.toml`, saved model profiles, presets, and `models_dir` untouched (the model-folder prompt is skipped and no marker is written).
-- **Uninstalls**: Running `uninstall.exe` (or `uninstall.exe /S`) removes only the launcher binaries—your `config.toml`, logs, saved profiles, and model files (`.gguf`) are **never** deleted.
+For upgrades, install over the existing application directory. When `config.toml` exists, setup skips the model prompt and marker so the existing preferences and profiles remain in use. The uninstall hook preserves user data and models. Back up your configuration and models before upgrading.
 
-### Model Directory Validation Rules
+## Estimate VRAM and choose context
 
-- `models_dir` may live inside the install directory or on a separate drive.
-- Relative paths, `..` parent traversal, symbolic links / NTFS junctions, and paths overlapping launcher-owned folders (`logs/`, `cache/`, `llama-cpp-rocm/`) are rejected; invalid first-run installer markers fall back safely to `<install_dir>\models`.
+The Dashboard shows estimated weights, vision, KV cache and ROCm overhead. The launcher reads a bounded GGUF v2/v3 header, looking for shard one when you select a later split file. The **GGUF** badge indicates metadata-based KV sizing and **EST** marks the fallback. With sufficient metadata it calculates KV cache from the model architecture. Otherwise it uses a heuristic. Both results are estimates of total VRAM.
 
-## Building from Source (Windows PowerShell)
+Watch for a warning when the requested context exceeds the model's native context. **Fit Context to VRAM** selects a standard context tier. Check actual GPU use after loading.
+
+## Relocate models
+
+1. Open **Preferences → Model Storage Relocation**. Enter a new absolute folder outside the current model tree and select **Preview**.
+2. Check free space and filename conflicts. Copying needs room for the GGUFs plus 512 MiB of headroom. Matching destination files can be overwritten.
+3. Keep **Copy & SHA-256 verify existing GGUFs** selected to copy and verify each file. Clear it only if the models already exist at their intended relative paths.
+4. Select **Relocate Models Directory**. After success, the launcher updates the model directory and profile paths under the old directory. Originals remain in place. If you cancel, previously completed copies may remain. Verify the new paths before removing any originals.
+
+## Launcher update notifications
+
+The Dashboard checks GitHub Releases and displays a banner for a newer version. **Release Notes** opens the project release when a valid link is available. Hover over the checksum prefix to see the full installer digest when provided. Dismissal is saved for that version. Download and run the installer yourself to upgrade.
+
+## Build and test on Windows
+
+Use Node.js with npm, Rust with the MSVC toolchain, Visual Studio C++ Build Tools and WebView2. In debug builds, set `AIAI_ROOT` to an isolated directory before launching to avoid using an existing development install.
 
 ```powershell
 npm.cmd ci
@@ -45,7 +51,9 @@ cargo test --manifest-path src-tauri\Cargo.toml
 npx.cmd tauri build --bundles nsis
 ```
 
-## CI & Automated Releases
+Find the installer under `src-tauri\target\release\bundle\nsis\`.
 
-- **CI (`.github/workflows/ci.yml`)**: Runs `tsc --noEmit`, `npm run build`, and `cargo test` on every PR and push to `main`.
-- **Release (`.github/workflows/release.yml`)**: Triggered by pushing a `v*` tag (e.g. `git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0`) or manually via `workflow_dispatch` (defaults to `dry_run: true`). Builds the NSIS installer, generates `SHA256.txt`, uploads artifacts, and creates a draft GitHub Release with silent install instructions.
+## CI and release workflow
+
+- [CI](.github/workflows/ci.yml) runs TypeScript, Vite and Rust tests for pull requests targeting main and pushes to main. Pushes changing only the README or progress diary are skipped.
+- [Release](.github/workflows/release.yml) repeats those checks, builds NSIS and uploads the installer and `SHA256.txt` as `aiai-launcher-nsis`. A manual run defaults to a dry run. Pushing a `v*` tag creates a **draft** release. Review its assets and checksum before publishing.
