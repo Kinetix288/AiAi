@@ -533,4 +533,65 @@ mod tests {
         );
         assert_eq!(fallback.source, "heuristic_fallback");
     }
+
+    #[test]
+    fn non_standard_arch_and_large_64k_128k_contexts_are_finite_and_safe() {
+        // Non-standard architecture (e.g. mamba without attention heads) -> graceful heuristic fallback, no NaN
+        let mamba = GgufMetadata {
+            architecture: Some("mamba".into()),
+            block_count: Some(48),
+            head_count: None,
+            head_count_kv: None,
+            embedding_length: Some(2560),
+            context_length: Some(65536),
+            key_length: None,
+            value_length: None,
+        };
+        let est_mamba = estimate_vram_with_gguf(
+            4 * GIB,
+            0,
+            65536,
+            99,
+            "q8_0",
+            "q8_0",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&mamba),
+        );
+        assert_eq!(est_mamba.source, "heuristic_fallback");
+        assert!(est_mamba.total_mb.is_finite() && est_mamba.kv_cache_mb.is_finite());
+
+        // Large 64k and 128k contexts scale linearly and stay finite
+        let llama = GgufMetadata {
+            architecture: Some("llama".into()),
+            block_count: Some(32),
+            head_count: Some(32),
+            head_count_kv: Some(8),
+            embedding_length: Some(4096),
+            context_length: Some(131072),
+            key_length: None,
+            value_length: None,
+        };
+        let est_64k = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            65536,
+            99,
+            "q8_0",
+            "q8_0",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&llama),
+        );
+        let est_128k = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            131072,
+            99,
+            "q8_0",
+            "q8_0",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&llama),
+        );
+        assert!(est_64k.total_mb.is_finite() && est_128k.total_mb.is_finite());
+        assert!((est_128k.kv_cache_mb - est_64k.kv_cache_mb * 2.0).abs() < 0.01);
+    }
 }
