@@ -536,10 +536,6 @@ pub fn bytes_already_on_disk(dest_dir: &Path, shards: &[HfShardFile]) -> u64 {
     sum
 }
 
-/// Downloads a single shard to `<dest_dir>/<basename>.part` with HTTP `Range` resume,
-/// immediate cancellation, throttled progress callbacks, and SHA-256 verification.
-#[allow(clippy::too_many_arguments)]
-
 pub fn authenticated(client: &reqwest::Client, url: &str, token: &str) -> reqwest::RequestBuilder {
     let r = client.get(url);
     if url.starts_with("https://huggingface.co/") && !token.trim().is_empty() {

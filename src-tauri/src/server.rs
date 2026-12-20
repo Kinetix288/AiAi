@@ -78,8 +78,6 @@ pub struct ServerSnapshot {
 struct RunningProcess {
     child: Child,
     job: JobGuard,
-    #[allow(dead_code)]
-    logs: LogPair,
 }
 
 struct InnerState {
@@ -674,7 +672,6 @@ impl ServerManager {
         let proc_arc = Arc::new(StdMutex::new(Some(RunningProcess {
             child,
             job,
-            logs: log_pair.clone(),
         })));
 
         let run_id = {
