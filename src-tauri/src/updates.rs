@@ -447,7 +447,8 @@ pub async fn run_update_checks(
     hash_cache_path: PathBuf,
 ) -> UpdateCheckResult {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
         .user_agent(concat!("AIAI-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_default();
@@ -477,10 +478,13 @@ pub async fn run_update_checks(
     }
 }
 
-async fn check_launcher_update(client: &reqwest::Client) -> LauncherUpdateInfo {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+pub fn parse_launcher_release_response(
+    current_version: &str,
+    status_code: u16,
+    body: &str,
+) -> LauncherUpdateInfo {
     let make_err = |msg: String| LauncherUpdateInfo {
-        current_version: current_version.clone(),
+        current_version: current_version.to_string(),
         latest_version: None,
         update_available: false,
         asset_name: None,
@@ -491,21 +495,14 @@ async fn check_launcher_update(client: &reqwest::Client) -> LauncherUpdateInfo {
         error: Some(msg),
     };
 
-    let url = "https://api.github.com/repos/Kinetix288/AiAi/releases/latest";
-    let resp = match client.get(url).send().await {
-        Ok(r) => r,
-        Err(_) => return make_err("Offline or GitHub unreachable".into()),
-    };
-
-    let status = resp.status();
-    if status.as_u16() == 403 || status.as_u16() == 429 {
-        return make_err(format!("GitHub API rate-limited (HTTP {})", status.as_u16()));
+    if status_code == 403 || status_code == 429 {
+        return make_err(format!("GitHub API rate-limited (HTTP {})", status_code));
     }
-    if !status.is_success() {
-        return make_err(format!("GitHub API returned HTTP {}", status.as_u16()));
+    if !(200..300).contains(&status_code) {
+        return make_err(format!("GitHub API returned HTTP {}", status_code));
     }
 
-    let release: GhRelease = match resp.json().await {
+    let release: GhRelease = match serde_json::from_str(body) {
         Ok(r) => r,
         Err(_) => return make_err("Failed to parse launcher release metadata".into()),
     };
@@ -515,23 +512,52 @@ async fn check_launcher_update(client: &reqwest::Client) -> LauncherUpdateInfo {
         .trim()
         .trim_start_matches(['v', 'V'])
         .to_string();
-    let update_available = is_newer_semver(&current_version, &release.tag_name);
+    let update_available = is_newer_semver(current_version, &release.tag_name);
     let asset = match_launcher_installer_asset(&release.assets);
     let asset_sha256 = asset
         .and_then(|a| a.digest.as_deref())
         .and_then(parse_sha256_digest);
+    let safe_release_url = release
+        .html_url
+        .starts_with("https://github.com/Kinetix288/AiAi/")
+        .then_some(release.html_url);
 
     LauncherUpdateInfo {
-        current_version,
+        current_version: current_version.to_string(),
         latest_version: Some(latest_clean),
         update_available,
         asset_name: asset.map(|a| a.name.clone()),
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         asset_size: asset.and_then(|a| a.size),
         asset_sha256,
-        release_url: Some(release.html_url),
+        release_url: safe_release_url,
         error: None,
     }
+}
+
+async fn check_launcher_update(client: &reqwest::Client) -> LauncherUpdateInfo {
+    let current_version = env!("CARGO_PKG_VERSION");
+    let url = "https://api.github.com/repos/Kinetix288/AiAi/releases/latest";
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(_) => {
+            return LauncherUpdateInfo {
+                current_version: current_version.to_string(),
+                latest_version: None,
+                update_available: false,
+                asset_name: None,
+                asset_url: None,
+                asset_size: None,
+                asset_sha256: None,
+                release_url: None,
+                error: Some("Offline or GitHub unreachable".into()),
+            };
+        }
+    };
+
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    parse_launcher_release_response(current_version, status, &body)
 }
 
 async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> RuntimeUpdateInfo {
@@ -812,5 +838,40 @@ mod tests {
         assert_eq!(matched.name, "AIAI.Launcher_0.2.0_x64-setup.exe");
         assert_eq!(matched.size, Some(2_850_000));
         assert_eq!(matched.digest.as_deref().and_then(parse_sha256_digest), None);
+    }
+
+    #[test]
+    fn launcher_update_response_handles_rate_limit_malformed_json_and_build_meta() {
+        let rl = parse_launcher_release_response("0.2.0", 403, "{}");
+        assert!(!rl.update_available);
+        assert!(rl.error.unwrap().contains("rate-limited"));
+
+        let bad_json = parse_launcher_release_response("0.2.0", 200, "{not valid json");
+        assert!(!bad_json.update_available);
+        assert!(bad_json.error.is_some());
+
+        let with_meta = r#"{
+            "tag_name": "v0.2.1+build.42",
+            "html_url": "https://github.com/Kinetix288/AiAi/releases/tag/v0.2.1",
+            "assets": [{
+                "name": "AIAI.Launcher_0.2.1_x64-setup.exe",
+                "browser_download_url": "https://github.com/Kinetix288/AiAi/releases/download/v0.2.1/setup.exe",
+                "size": 2900000,
+                "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }]
+        }"#;
+        let ok = parse_launcher_release_response("0.2.0", 200, with_meta);
+        assert!(ok.update_available);
+        assert_eq!(
+            ok.release_url.as_deref(),
+            Some("https://github.com/Kinetix288/AiAi/releases/tag/v0.2.1")
+        );
+        assert!(ok.asset_sha256.is_some());
+
+        // Untrusted release_url host is stripped
+        let evil = r#"{"tag_name":"v0.3.0","html_url":"https://evil.example/phish","assets":[]}"#;
+        let stripped = parse_launcher_release_response("0.2.0", 200, evil);
+        assert!(stripped.update_available);
+        assert_eq!(stripped.release_url, None);
     }
 }

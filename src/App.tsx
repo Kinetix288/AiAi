@@ -118,6 +118,13 @@ export default function App() {
   // VRAM & Context-Fit guardrail state
   const [vramEstimate, setVramEstimate] = useState<VramEstimate | null>(null);
   const [overflowDismissed, setOverflowDismissed] = useState(false);
+  const [dismissedUpdateVer, setDismissedUpdateVer] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("aiai_dismissed_launcher_version") ?? "";
+    } catch {
+      return "";
+    }
+  });
 
   useEffect(() => {
     if (!snap?.active_model_id) {
@@ -776,38 +783,56 @@ export default function App() {
               </div>
             </section>
 
-            {/* Non-intrusive Launcher Self-Update Banner */}
-            {snap.updates?.launcher?.update_available && (
-              <div className="rounded-lg bg-[#0A84FF]/10 border border-[#0A84FF]/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
-                <div className="flex flex-wrap items-center gap-2 text-[#D1D5DB]">
-                  <span className="px-2 py-0.5 rounded bg-[#0A84FF]/20 text-[#60A5FA] font-mono text-[11px] font-bold">
-                    UPDATE v{snap.updates.launcher.latest_version}
-                  </span>
-                  <span>
-                    AIAI Launcher v{snap.updates.launcher.latest_version} is available (running v{snap.updates.launcher.current_version}).
-                  </span>
-                  {snap.updates.launcher.asset_sha256 && (
-                    <span
-                      className="font-mono text-[11px] text-[#9AA1AE]"
-                      title={snap.updates.launcher.asset_sha256}
-                    >
-                      SHA-256: {snap.updates.launcher.asset_sha256.slice(0, 12)}…
+            {/* Non-intrusive Launcher Self-Update Banner (dismissable per version) */}
+            {snap.updates?.launcher?.update_available &&
+              snap.updates.launcher.latest_version &&
+              dismissedUpdateVer !== snap.updates.launcher.latest_version && (
+                <div className="rounded-lg bg-[#0A84FF]/10 border border-[#0A84FF]/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
+                  <div className="flex flex-wrap items-center gap-2 text-[#D1D5DB]">
+                    <span className="px-2 py-0.5 rounded bg-[#0A84FF]/20 text-[#60A5FA] font-mono text-[11px] font-bold">
+                      UPDATE v{snap.updates.launcher.latest_version}
                     </span>
-                  )}
+                    <span>
+                      AIAI Launcher v{snap.updates.launcher.latest_version} is available (running v{snap.updates.launcher.current_version}).
+                    </span>
+                    {snap.updates.launcher.asset_sha256 && (
+                      <span
+                        className="font-mono text-[11px] text-[#9AA1AE]"
+                        title={snap.updates.launcher.asset_sha256}
+                      >
+                        SHA-256: {snap.updates.launcher.asset_sha256.slice(0, 12)}…
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {snap.updates.launcher.release_url && (
+                      <a
+                        href={snap.updates.launcher.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="h-[28px] px-3 rounded-md bg-[#121316] border border-[#343842] hover:border-[#60A5FA] text-[#F2F4F8] text-[12px] font-medium inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[#60A5FA]" />
+                        Release Notes
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Dismiss update notification"
+                      onClick={() => {
+                        const ver = snap.updates?.launcher?.latest_version ?? "";
+                        setDismissedUpdateVer(ver);
+                        try {
+                          window.localStorage.setItem("aiai_dismissed_launcher_version", ver);
+                        } catch {}
+                      }}
+                      className="w-7 h-7 rounded-md hover:bg-[#1A1C21] text-[#9AA1AE] hover:text-[#F2F4F8] inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                {snap.updates.launcher.release_url && (
-                  <a
-                    href={snap.updates.launcher.release_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-[28px] px-3 rounded-md bg-[#121316] border border-[#343842] hover:border-[#60A5FA] text-[#F2F4F8] text-[12px] font-medium inline-flex items-center gap-1.5"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 text-[#60A5FA]" />
-                    Release Notes
-                  </a>
-                )}
-              </div>
-            )}
+              )}
 
             {/* Bay 2: 20-Segment RX 7900 XT VRAM LED Meter */}
             <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
