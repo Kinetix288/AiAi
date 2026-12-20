@@ -1,3 +1,4 @@
+use crate::gguf::GgufMetadata;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -39,6 +40,9 @@ pub struct VramEstimate {
     pub ctv: String,
     pub recommended_context: Option<u32>,
     pub advice: Option<String>,
+    pub source: String,
+    pub native_context_length: Option<u32>,
+    pub context_warning: Option<String>,
 }
 
 /// Conservative multiplier relative to f16 KV cache per tensor (K or V).
@@ -54,20 +58,39 @@ pub fn kv_type_factor(quant: &str) -> f64 {
 }
 
 /// Estimate KV cache memory in MiB for the given context size and K/V quant types.
-/// Baseline: 1024 MiB (1 GiB) per 16,384 tokens at f16 K + f16 V.
-pub fn estimate_kv_cache_mb(context_size: u32, ctk: &str, ctv: &str) -> f64 {
+/// Uses exact per-layer GGUF metadata when available, otherwise falls back to the
+/// conservative heuristic (1024 MiB per 16,384 tokens at f16 K + f16 V).
+pub fn estimate_kv_cache_mb_with_gguf(
+    context_size: u32,
+    ctk: &str,
+    ctv: &str,
+    gguf: Option<&GgufMetadata>,
+) -> (f64, bool) {
+    if let Some((layers, kv_heads, k_dim, v_dim)) = gguf.and_then(|m| m.kv_head_dims()) {
+        let k_bytes = (k_dim as f64) * 2.0 * kv_type_factor(ctk);
+        let v_bytes = (v_dim as f64) * 2.0 * kv_type_factor(ctv);
+        let total_bytes =
+            (context_size as f64) * (layers as f64) * (kv_heads as f64) * (k_bytes + v_bytes);
+        return (total_bytes / (1024.0 * 1024.0), true);
+    }
     let avg_factor = (kv_type_factor(ctk) + kv_type_factor(ctv)) / 2.0;
-    (context_size as f64 / 16384.0) * 1024.0 * avg_factor
+    ((context_size as f64 / 16384.0) * 1024.0 * avg_factor, false)
 }
 
-/// Approximate GPU weight offload fraction from `-ngl`.
-fn offload_ratio(ngl: u32) -> f64 {
-    if ngl >= 99 {
+pub fn estimate_kv_cache_mb(context_size: u32, ctk: &str, ctv: &str) -> f64 {
+    estimate_kv_cache_mb_with_gguf(context_size, ctk, ctv, None).0
+}
+
+/// Approximate GPU weight offload fraction from `-ngl` (uses exact GGUF layer count when known).
+fn offload_ratio(ngl: u32, block_count: Option<u32>) -> f64 {
+    if ngl == 0 {
+        return 0.0;
+    }
+    let total_layers = block_count.filter(|&v| v > 0).unwrap_or(64);
+    if ngl >= 99 || ngl >= total_layers {
         1.0
-    } else if ngl == 0 {
-        0.0
     } else {
-        (ngl as f64 / 64.0).clamp(0.0, 1.0)
+        (ngl as f64 / total_layers as f64).clamp(0.0, 1.0)
     }
 }
 
@@ -85,6 +108,37 @@ pub fn classify_status(total_mb: f64, ceiling_mb: f64) -> VramFitStatus {
 
 /// Compute the highest standard context tier that achieves `Fit` status.
 /// Returns `None` if even the minimum tier (`4096`) cannot fit comfortably.
+pub fn fit_context_to_vram_with_gguf(
+    model_bytes: u64,
+    mmproj_bytes: u64,
+    ngl: u32,
+    ctk: &str,
+    ctv: &str,
+    ceiling_mb: f64,
+    gguf: Option<&GgufMetadata>,
+) -> Option<u32> {
+    let safe_ceiling = ceiling_mb.max(1.0);
+    let weights_mb =
+        (model_bytes as f64 / (1024.0 * 1024.0)) * offload_ratio(ngl, gguf.and_then(|m| m.block_count));
+    let mmproj_mb = mmproj_bytes as f64 / (1024.0 * 1024.0);
+    let base_mb = weights_mb + mmproj_mb + ROCM_OVERHEAD_MB;
+    let native_cap = gguf.and_then(|m| m.context_length).filter(|&c| c >= 4096);
+
+    for &tier in STANDARD_CONTEXT_TIERS.iter().rev() {
+        if let Some(cap) = native_cap {
+            if tier > cap {
+                continue;
+            }
+        }
+        let (kv_mb, _) = estimate_kv_cache_mb_with_gguf(tier, ctk, ctv, gguf);
+        let total = base_mb + kv_mb;
+        if classify_status(total, safe_ceiling) == VramFitStatus::Fit {
+            return Some(tier);
+        }
+    }
+    None
+}
+
 pub fn fit_context_to_vram(
     model_bytes: u64,
     mmproj_bytes: u64,
@@ -93,22 +147,11 @@ pub fn fit_context_to_vram(
     ctv: &str,
     ceiling_mb: f64,
 ) -> Option<u32> {
-    let safe_ceiling = ceiling_mb.max(1.0);
-    let weights_mb = (model_bytes as f64 / (1024.0 * 1024.0)) * offload_ratio(ngl);
-    let mmproj_mb = mmproj_bytes as f64 / (1024.0 * 1024.0);
-    let base_mb = weights_mb + mmproj_mb + ROCM_OVERHEAD_MB;
-
-    for &tier in STANDARD_CONTEXT_TIERS.iter().rev() {
-        let total = base_mb + estimate_kv_cache_mb(tier, ctk, ctv);
-        if classify_status(total, safe_ceiling) == VramFitStatus::Fit {
-            return Some(tier);
-        }
-    }
-    None
+    fit_context_to_vram_with_gguf(model_bytes, mmproj_bytes, ngl, ctk, ctv, ceiling_mb, None)
 }
 
-/// Unified VRAM estimate calculation.
-pub fn estimate_vram(
+/// Unified VRAM estimate calculation (exact GGUF metadata when provided, heuristic fallback otherwise).
+pub fn estimate_vram_with_gguf(
     model_bytes: u64,
     mmproj_bytes: u64,
     context_size: u32,
@@ -116,15 +159,17 @@ pub fn estimate_vram(
     ctk: &str,
     ctv: &str,
     ceiling_mb: f64,
+    gguf: Option<&GgufMetadata>,
 ) -> VramEstimate {
     let safe_ceiling = if ceiling_mb.is_finite() && ceiling_mb > 0.0 {
         ceiling_mb
     } else {
         DEFAULT_VRAM_CEILING_MB
     };
-    let weights_mb = (model_bytes as f64 / (1024.0 * 1024.0)) * offload_ratio(ngl);
+    let weights_mb =
+        (model_bytes as f64 / (1024.0 * 1024.0)) * offload_ratio(ngl, gguf.and_then(|m| m.block_count));
     let mmproj_mb = mmproj_bytes as f64 / (1024.0 * 1024.0);
-    let kv_cache_mb = estimate_kv_cache_mb(context_size, ctk, ctv);
+    let (kv_cache_mb, is_exact) = estimate_kv_cache_mb_with_gguf(context_size, ctk, ctv, gguf);
     let overhead_mb = ROCM_OVERHEAD_MB;
     let total_mb = weights_mb + mmproj_mb + kv_cache_mb + overhead_mb;
     let headroom_mb = safe_ceiling - total_mb;
@@ -132,11 +177,28 @@ pub fn estimate_vram(
 
     let recommended_context = match status {
         VramFitStatus::Fit => None,
-        VramFitStatus::Tight | VramFitStatus::Overflow => {
-            fit_context_to_vram(model_bytes, mmproj_bytes, ngl, ctk, ctv, safe_ceiling)
-                .filter(|&rec| rec < context_size)
-        }
+        VramFitStatus::Tight | VramFitStatus::Overflow => fit_context_to_vram_with_gguf(
+            model_bytes,
+            mmproj_bytes,
+            ngl,
+            ctk,
+            ctv,
+            safe_ceiling,
+            gguf,
+        )
+        .filter(|&rec| rec < context_size),
     };
+
+    let native_context_length = gguf.and_then(|m| m.context_length).filter(|&c| c > 0);
+    let context_warning = native_context_length.and_then(|native| {
+        if context_size > native {
+            Some(format!(
+                "Configured context ({context_size}) exceeds model native context ({native})."
+            ))
+        } else {
+            None
+        }
+    });
 
     let advice = match (status, recommended_context) {
         (VramFitStatus::Fit, _) => None,
@@ -170,7 +232,35 @@ pub fn estimate_vram(
         ctv: ctv.to_ascii_lowercase(),
         recommended_context,
         advice,
+        source: if is_exact {
+            "gguf_exact".into()
+        } else {
+            "heuristic_fallback".into()
+        },
+        native_context_length,
+        context_warning,
     }
+}
+
+pub fn estimate_vram(
+    model_bytes: u64,
+    mmproj_bytes: u64,
+    context_size: u32,
+    ngl: u32,
+    ctk: &str,
+    ctv: &str,
+    ceiling_mb: f64,
+) -> VramEstimate {
+    estimate_vram_with_gguf(
+        model_bytes,
+        mmproj_bytes,
+        context_size,
+        ngl,
+        ctk,
+        ctv,
+        ceiling_mb,
+        None,
+    )
 }
 
 /// Extract `-c`, `-ngl`, `-ctk`, `-ctv`, and optional `--mmproj` path from merged CLI args.
@@ -361,5 +451,86 @@ mod tests {
         assert!((half_offload.weights_mb - base.weights_mb * 0.5).abs() < 0.01);
         let cpu_only = estimate_vram(16 * GIB, 0, 16384, 0, "q8_0", "q8_0", DEFAULT_VRAM_CEILING_MB);
         assert_eq!(cpu_only.weights_mb, 0.0);
+    }
+
+    #[test]
+    fn gguf_exact_kv_math_and_native_context_warning() {
+        let llama_gqa = GgufMetadata {
+            architecture: Some("llama".into()),
+            block_count: Some(32),
+            head_count: Some(32),
+            head_count_kv: Some(8),
+            embedding_length: Some(4096),
+            context_length: Some(32768),
+            key_length: None,
+            value_length: None,
+        };
+        // Exact f16 KV for 32 layers * 8 kv_heads * 128 dim * 2 tensors * 2 bytes = 131072 B/tok = 128 KiB/tok
+        // At 16384 ctx => 2048 MiB
+        let est_f16 = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            16384,
+            99,
+            "f16",
+            "f16",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&llama_gqa),
+        );
+        assert_eq!(est_f16.source, "gguf_exact");
+        assert!((est_f16.kv_cache_mb - 2048.0).abs() < 0.01);
+        assert!(est_f16.context_warning.is_none());
+
+        // Quantized q8_0 and q4_0 scale down strictly
+        let est_q8 = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            16384,
+            99,
+            "q8_0",
+            "q8_0",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&llama_gqa),
+        );
+        let est_q4 = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            16384,
+            99,
+            "q4_0",
+            "q4_0",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&llama_gqa),
+        );
+        assert!(est_q8.kv_cache_mb < est_f16.kv_cache_mb);
+        assert!(est_q4.kv_cache_mb < est_q8.kv_cache_mb);
+
+        // Exceeding native context_length triggers context_warning
+        let over_ctx = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            65536,
+            99,
+            "q8_0",
+            "q8_0",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&llama_gqa),
+        );
+        assert_eq!(over_ctx.native_context_length, Some(32768));
+        assert!(over_ctx.context_warning.unwrap().contains("32768"));
+
+        // Missing keys fall back cleanly to heuristic_fallback
+        let empty = GgufMetadata::default();
+        let fallback = estimate_vram_with_gguf(
+            8 * GIB,
+            0,
+            16384,
+            99,
+            "f16",
+            "f16",
+            DEFAULT_VRAM_CEILING_MB,
+            Some(&empty),
+        );
+        assert_eq!(fallback.source, "heuristic_fallback");
     }
 }

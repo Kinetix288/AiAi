@@ -49,6 +49,7 @@
 - 2026-12-20 23:04 CET — Phase 1: Tagged `v0.1.0` on `9654e66`, pushed tag, and published GitHub Release (`https://github.com/Kinetix288/AiAi/releases/tag/v0.1.0`) with `AIAI Launcher_0.1.0_x64-setup.exe`.
 - 2026-12-20 23:05 CET — Phase 2 (`feat/installer-polish`): Added `README.md` (install modes, custom models dir, silent CLI `/D=` ordering rule, non-destructive uninstall) and `load_or_create_ignores_invalid_or_overlapping_installer_marker` test. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
 - 2026-12-20 23:06 CET — Phase 3 (`chore/health-audit`): Fixed remaining hardcoded `E:\AIAI` root in `win32_process::open_web_ui` (now uses active `PortablePaths`) and updated `diagnostics::health_check` to validate external `models_dir` with `check_models_dir` and generic `"Install drive"` disk-space label. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
+- 2026-12-20 23:10 CET — v0.2.0 Phase 1 (`feat/gguf-vram-parser`): Added bounded zero-dep GGUF v2/v3 header parser (`gguf.rs`) and wired exact per-layer K/V cache math + native `context_length` overflow warning + `gguf_exact`/`heuristic_fallback` indicator into `vram_fit.rs`, `lib.rs`, `types.ts`, and `VramFitBar.tsx`. `tsc`, `build`, `cargo test` (**71 passed**, +5 tests, 0 warnings).
 
 ## Decisions & Gotchas
 
