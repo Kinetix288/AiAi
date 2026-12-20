@@ -1,0 +1,594 @@
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
+
+use chrono::Local;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const HASH_BUFFER_SIZE: usize = 4 * 1024 * 1024; // 4 MiB streaming buffer
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeUpdateInfo {
+    pub current_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub release_url: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelUpdateInfo {
+    pub hf_repo: String,
+    pub update_available: bool,
+    pub reason: String,
+    pub checked_files: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    pub checked_at: String,
+    pub runtime: RuntimeUpdateInfo,
+    pub model: Option<ModelUpdateInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CachedFileHash {
+    pub size: u64,
+    pub mtime_secs: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FileHashCache {
+    pub entries: BTreeMap<String, CachedFileHash>,
+}
+
+impl FileHashCache {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<FileHashCache>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let data = serde_json::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GhRelease {
+    pub tag_name: String,
+    pub html_url: String,
+    #[serde(default)]
+    pub assets: Vec<GhAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GhAsset {
+    pub name: String,
+    pub browser_download_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HfTreeEntry {
+    pub path: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub lfs: Option<HfLfsInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HfLfsInfo {
+    pub oid: String,
+    pub size: u64,
+}
+
+/// Parses `llama-server.exe --version` output into a normalized build tag like `b1412`.
+pub fn parse_llama_version(output: &str) -> Option<String> {
+    let b_re = Regex::new(r"(?i)\b(b\d{3,6})\b").unwrap();
+    if let Some(caps) = b_re.captures(output) {
+        return Some(caps[1].to_lowercase());
+    }
+
+    let ver_re = Regex::new(r"(?i)version:\s*(\d{3,6})\b").unwrap();
+    if let Some(caps) = ver_re.captures(output) {
+        return Some(format!("b{}", &caps[1]));
+    }
+
+    None
+}
+
+/// Matches the Windows `gfx110X` `.zip` asset in a `lemonade-sdk/llamacpp-rocm` release.
+pub fn match_rocm_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
+    assets.iter().find(|a| {
+        let lower = a.name.to_lowercase();
+        lower.ends_with(".zip")
+            && lower.contains("gfx110x")
+            && (lower.contains("win") || lower.contains("windows"))
+    })
+}
+
+/// Streaming 4 MiB buffered SHA-256 computation (safe to run inside `spawn_blocking`).
+pub fn compute_sha256_streaming(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; HASH_BUFFER_SIZE];
+
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn canonical_key(path: &Path) -> String {
+    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    p.to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&p.to_string_lossy())
+        .to_lowercase()
+}
+
+pub fn file_size_and_mtime(path: &Path) -> io::Result<(u64, u64)> {
+    let meta = std::fs::metadata(path)?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Ok((size, mtime))
+}
+
+/// Fast-path comparison of local shard files against remote Hugging Face LFS metadata:
+/// 1. Instant size check against `lfs.size`.
+/// 2. Instant persistent hash cache lookup (`file_hashes.json`).
+/// 3. Streaming 4 MiB SHA-256 inside `spawn_blocking` only on cache miss.
+pub async fn verify_local_files_against_hf(
+    local_paths: &[PathBuf],
+    remote_entries: &[HfTreeEntry],
+    hash_cache_path: &Path,
+    hf_repo: &str,
+) -> ModelUpdateInfo {
+    let mut cache = FileHashCache::load(hash_cache_path);
+    let mut cache_dirty = false;
+    let mut checked_files = 0usize;
+
+    for local in local_paths {
+        let Some(file_name) = local.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+
+        let Some(remote) = remote_entries.iter().find(|entry| {
+            Path::new(&entry.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(file_name))
+                .unwrap_or(false)
+        }) else {
+            continue;
+        };
+
+        let Some(lfs) = &remote.lfs else {
+            continue;
+        };
+
+        checked_files += 1;
+
+        let (local_size, mtime_secs) = match file_size_and_mtime(local) {
+            Ok(v) => v,
+            Err(e) => {
+                return ModelUpdateInfo {
+                    hf_repo: hf_repo.to_string(),
+                    update_available: false,
+                    reason: format!("Could not stat {}: {}", file_name, e),
+                    checked_files,
+                    error: Some(e.to_string()),
+                };
+            }
+        };
+
+        // Step 1: Instant size check
+        if local_size != lfs.size {
+            return ModelUpdateInfo {
+                hf_repo: hf_repo.to_string(),
+                update_available: true,
+                reason: format!(
+                    "{} size changed (local {} B vs remote {} B)",
+                    file_name, local_size, lfs.size
+                ),
+                checked_files,
+                error: None,
+            };
+        }
+
+        // Step 2: Persistent hash cache lookup
+        let key = canonical_key(local);
+        let local_sha = if let Some(cached) = cache.entries.get(&key) {
+            if cached.size == local_size && cached.mtime_secs == mtime_secs {
+                cached.sha256.clone()
+            } else {
+                match compute_hash_blocking(local.clone()).await {
+                    Ok(h) => {
+                        cache.entries.insert(
+                            key,
+                            CachedFileHash {
+                                size: local_size,
+                                mtime_secs,
+                                sha256: h.clone(),
+                            },
+                        );
+                        cache_dirty = true;
+                        h
+                    }
+                    Err(e) => {
+                        return ModelUpdateInfo {
+                            hf_repo: hf_repo.to_string(),
+                            update_available: false,
+                            reason: format!("SHA-256 read failed for {}", file_name),
+                            checked_files,
+                            error: Some(e),
+                        };
+                    }
+                }
+            }
+        } else {
+            // Step 3: Streaming SHA-256 in spawn_blocking
+            match compute_hash_blocking(local.clone()).await {
+                Ok(h) => {
+                    cache.entries.insert(
+                        key,
+                        CachedFileHash {
+                            size: local_size,
+                            mtime_secs,
+                            sha256: h.clone(),
+                        },
+                    );
+                    cache_dirty = true;
+                    h
+                }
+                Err(e) => {
+                    return ModelUpdateInfo {
+                        hf_repo: hf_repo.to_string(),
+                        update_available: false,
+                        reason: format!("SHA-256 read failed for {}", file_name),
+                        checked_files,
+                        error: Some(e),
+                    };
+                }
+            }
+        };
+
+        if !local_sha.eq_ignore_ascii_case(&lfs.oid) {
+            if cache_dirty {
+                let _ = cache.save(hash_cache_path);
+            }
+            return ModelUpdateInfo {
+                hf_repo: hf_repo.to_string(),
+                update_available: true,
+                reason: format!("{} SHA-256 differs from Hugging Face LFS", file_name),
+                checked_files,
+                error: None,
+            };
+        }
+    }
+
+    if cache_dirty {
+        let _ = cache.save(hash_cache_path);
+    }
+
+    if checked_files == 0 {
+        ModelUpdateInfo {
+            hf_repo: hf_repo.to_string(),
+            update_available: false,
+            reason: "No matching GGUF files found in HF repo tree".to_string(),
+            checked_files: 0,
+            error: None,
+        }
+    } else {
+        ModelUpdateInfo {
+            hf_repo: hf_repo.to_string(),
+            update_available: false,
+            reason: format!(
+                "Up to date ({} shard{} verified via SHA-256)",
+                checked_files,
+                if checked_files == 1 { "" } else { "s" }
+            ),
+            checked_files,
+            error: None,
+        }
+    }
+}
+
+async fn compute_hash_blocking(path: PathBuf) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || compute_sha256_streaming(&path))
+        .await
+        .map_err(|e| format!("Hash task panicked: {}", e))?
+        .map_err(|e| format!("I/O error hashing file: {}", e))
+}
+
+pub async fn detect_local_rocm_version(server_exe: PathBuf) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let output = Command::new(&server_exe)
+            .arg("--version")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        parse_llama_version(&combined)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Runs non-blocking checks for both `llamacpp-rocm` (GitHub releases)
+/// and the active model's Hugging Face GGUF LFS metadata.
+pub async fn run_update_checks(
+    server_exe: PathBuf,
+    hf_repo: Option<String>,
+    local_shards: Vec<PathBuf>,
+    hash_cache_path: PathBuf,
+) -> UpdateCheckResult {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("AIAI-Launcher/0.1.0")
+        .build()
+        .unwrap_or_default();
+
+    let runtime = check_rocm_runtime(&client, server_exe).await;
+
+    let model = match hf_repo {
+        Some(repo) if !repo.trim().is_empty() && !local_shards.is_empty() => {
+            Some(check_hf_model(&client, repo.trim(), &local_shards, &hash_cache_path).await)
+        }
+        _ => None,
+    };
+
+    UpdateCheckResult {
+        checked_at: Local::now().format("%H:%M:%S").to_string(),
+        runtime,
+        model,
+    }
+}
+
+async fn check_rocm_runtime(client: &reqwest::Client, server_exe: PathBuf) -> RuntimeUpdateInfo {
+    let current_version = detect_local_rocm_version(server_exe).await;
+
+    let url = "https://api.github.com/repos/lemonade-sdk/llamacpp-rocm/releases/latest";
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return RuntimeUpdateInfo {
+                current_version,
+                latest_version: None,
+                update_available: false,
+                asset_name: None,
+                asset_url: None,
+                release_url: None,
+                error: Some(format!("GitHub request failed: {}", e)),
+            };
+        }
+    };
+
+    if !resp.status().is_success() {
+        return RuntimeUpdateInfo {
+            current_version,
+            latest_version: None,
+            update_available: false,
+            asset_name: None,
+            asset_url: None,
+            release_url: None,
+            error: Some(format!("GitHub API returned HTTP {}", resp.status())),
+        };
+    }
+
+    let release: GhRelease = match resp.json().await {
+        Ok(r) => r,
+        Err(e) => {
+            return RuntimeUpdateInfo {
+                current_version,
+                latest_version: None,
+                update_available: false,
+                asset_name: None,
+                asset_url: None,
+                release_url: None,
+                error: Some(format!("Failed to parse GitHub release: {}", e)),
+            };
+        }
+    };
+
+    let latest_version = parse_llama_version(&release.tag_name)
+        .or_else(|| Some(release.tag_name.clone()));
+    let asset = match_rocm_asset(&release.assets);
+
+    let update_available = match (&current_version, &latest_version) {
+        (Some(cur), Some(lat)) => !cur.eq_ignore_ascii_case(lat),
+        (None, Some(_)) => true,
+        _ => false,
+    };
+
+    RuntimeUpdateInfo {
+        current_version,
+        latest_version,
+        update_available,
+        asset_name: asset.map(|a| a.name.clone()),
+        asset_url: asset.map(|a| a.browser_download_url.clone()),
+        release_url: Some(release.html_url),
+        error: None,
+    }
+}
+
+async fn check_hf_model(
+    client: &reqwest::Client,
+    hf_repo: &str,
+    local_shards: &[PathBuf],
+    hash_cache_path: &Path,
+) -> ModelUpdateInfo {
+    let url = format!(
+        "https://huggingface.co/api/models/{}/tree/main?recursive=true",
+        hf_repo
+    );
+    let resp = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return ModelUpdateInfo {
+                hf_repo: hf_repo.to_string(),
+                update_available: false,
+                reason: "Hugging Face request failed".to_string(),
+                checked_files: 0,
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    if !resp.status().is_success() {
+        return ModelUpdateInfo {
+            hf_repo: hf_repo.to_string(),
+            update_available: false,
+            reason: format!("Hugging Face returned HTTP {}", resp.status()),
+            checked_files: 0,
+            error: Some(format!("HTTP {}", resp.status())),
+        };
+    }
+
+    let entries: Vec<HfTreeEntry> = match resp.json().await {
+        Ok(e) => e,
+        Err(e) => {
+            return ModelUpdateInfo {
+                hf_repo: hf_repo.to_string(),
+                update_available: false,
+                reason: "Failed to parse Hugging Face tree".to_string(),
+                checked_files: 0,
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    verify_local_files_against_hf(local_shards, &entries, hash_cache_path, hf_repo).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aiai_updates_{}_{}", name, nanos));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parses_llama_versions_and_matches_gfx110x_asset() {
+        assert_eq!(
+            parse_llama_version("version: 1412 (abcdef0)"),
+            Some("b1412".to_string())
+        );
+        assert_eq!(
+            parse_llama_version("llama-server b1420-rocm"),
+            Some("b1420".to_string())
+        );
+        assert_eq!(parse_llama_version("no version here"), None);
+
+        let assets = vec![
+            GhAsset {
+                name: "llama-b1420-bin-linux-rocm-gfx110X.tar.gz".into(),
+                browser_download_url: "https://example.com/linux.tar.gz".into(),
+            },
+            GhAsset {
+                name: "llama-b1420-bin-win-hip-radeon-gfx110X.zip".into(),
+                browser_download_url: "https://example.com/win.zip".into(),
+            },
+        ];
+        let matched = match_rocm_asset(&assets).expect("should match Windows gfx110X zip");
+        assert_eq!(matched.name, "llama-b1420-bin-win-hip-radeon-gfx110X.zip");
+    }
+
+    #[tokio::test]
+    async fn fast_path_size_mismatch_and_cached_sha256_work() {
+        let dir = temp_dir("hf_check");
+        let shard = dir.join("model-00001-of-00001.gguf");
+        let cache_path = dir.join("file_hashes.json");
+        std::fs::write(&shard, b"hello gguf world").unwrap();
+
+        let expected_sha = compute_sha256_streaming(&shard).unwrap();
+        let exact_size = std::fs::metadata(&shard).unwrap().len();
+
+        // 1. Size mismatch triggers instant update_available without matching SHA
+        let mismatch_entries = vec![HfTreeEntry {
+            path: "model-00001-of-00001.gguf".into(),
+            size: None,
+            lfs: Some(HfLfsInfo {
+                oid: expected_sha.clone(),
+                size: exact_size + 100,
+            }),
+        }];
+        let res1 = verify_local_files_against_hf(
+            &[shard.clone()],
+            &mismatch_entries,
+            &cache_path,
+            "org/repo",
+        )
+        .await;
+        assert!(res1.update_available);
+        assert!(res1.reason.contains("size changed"));
+        assert!(!cache_path.exists(), "size fast-path should not hash file");
+
+        // 2. Matching size & SHA populates cache and reports up to date
+        let ok_entries = vec![HfTreeEntry {
+            path: "model-00001-of-00001.gguf".into(),
+            size: None,
+            lfs: Some(HfLfsInfo {
+                oid: expected_sha.clone(),
+                size: exact_size,
+            }),
+        }];
+        let res2 =
+            verify_local_files_against_hf(&[shard.clone()], &ok_entries, &cache_path, "org/repo")
+                .await;
+        assert!(!res2.update_available);
+        assert!(cache_path.exists(), "cache should be persisted");
+
+        // 3. Second check hits cache and still matches
+        let res3 =
+            verify_local_files_against_hf(&[shard.clone()], &ok_entries, &cache_path, "org/repo")
+                .await;
+        assert!(!res3.update_available);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

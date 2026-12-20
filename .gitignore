@@ -1,0 +1,36 @@
+# Node / Vite
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# AI Models & Downloads (never commit)
+*.gguf
+*.gguf.part
+*.part
+*.part.meta.json
+*.safetensors
+*.bin
+models/
+
+# Portable Runtime Data, Logs & Secrets
+config.toml
+config.toml.tmp
+config.backup.toml
+cache/
+logs/
+*.log
+*.bak
+.env
+.env.*
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,2191 @@
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_notification::NotificationExt;
+use tokio::sync::{watch, Mutex};
+
+use crate::benchmark::{self, BenchmarkHistory, BenchmarkHistoryEntry, BenchmarkResult};
+use crate::config::{AppConfig, ModelConfig, StartupMode};
+use crate::defender::{self, DefenderCheckResult};
+use crate::dxgi;
+use crate::hf_importer::{
+    self, HfImportProgress, HfQuantEntry, HfRepoInspection,
+};
+use crate::icons::ServerStateKind;
+use crate::logs::{self, LogPair, LogTailChunk};
+use crate::models::{self, DiscoveredModel};
+use crate::paths::PortablePaths;
+use crate::rocm_updater::{self, RocmUpdateProgress};
+use crate::storage::{self, ClearCacheResult, StorageOverview};
+use crate::telemetry::{self, TelemetrySnapshot};
+use crate::tray;
+use crate::updates::{self, FileHashCache, UpdateCheckResult};
+use crate::win32_process::{self, JobGuard};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrashInfo {
+    pub exit_code: Option<i32>,
+    pub message: String,
+    pub stderr_tail: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerSnapshot {
+    pub status: ServerStateKind,
+    pub active_model_id: String,
+    pub active_model_name: String,
+    pub active_preset: String,
+    pub host: String,
+    pub port: u16,
+    pub lan_mode: bool,
+    pub lan_api_key: String,
+    pub browser_app_mode: bool,
+    pub global_hotkey: String,
+    pub idle_unload_minutes: u64,
+    pub gpu_conflict_watchlist: Vec<String>,
+    pub startup_mode: StartupMode,
+    pub kv_cache_persistence: bool,
+    pub defender_check_dismissed: bool,
+    pub autostart_enabled: bool,
+    pub loading_started_ms: Option<u64>,
+    pub crash_info: Option<CrashInfo>,
+    pub models: Vec<DiscoveredModel>,
+    pub updates: Option<UpdateCheckResult>,
+    pub updates_checking: bool,
+    pub rocm_updating: bool,
+    pub last_benchmark: Option<BenchmarkResult>,
+    pub benchmark_running: bool,
+    pub benchmark_history: Vec<BenchmarkHistoryEntry>,
+    pub hf_importing: bool,
+    pub active_log_out: Option<String>,
+    pub active_log_err: Option<String>,
+    pub last_status_note: Option<String>,
+}
+
+struct RunningProcess {
+    child: Child,
+    job: JobGuard,
+    #[allow(dead_code)]
+    logs: LogPair,
+}
+
+struct InnerState {
+    config: AppConfig,
+    models: Vec<DiscoveredModel>,
+    status: ServerStateKind,
+    loading_started_ms: Option<u64>,
+    crash_info: Option<CrashInfo>,
+    updates: Option<UpdateCheckResult>,
+    updates_checking: bool,
+    rocm_updating: bool,
+    last_benchmark: Option<BenchmarkResult>,
+    benchmark_running: bool,
+    benchmark_history: BenchmarkHistory,
+    hf_importing: bool,
+    hf_cancel: Option<watch::Sender<bool>>,
+    hf_active_dest_dir: Option<PathBuf>,
+    last_log_pair: Option<LogPair>,
+    initial_update_triggered: bool,
+    last_status_note: Option<String>,
+    last_exit_instant: Option<Instant>,
+    active_cancel: Option<watch::Sender<bool>>,
+    active_run_id: u64,
+    running: Option<Arc<StdMutex<Option<RunningProcess>>>>,
+}
+
+pub struct ServerManager {
+    pub paths: PortablePaths,
+    pub is_quitting: Arc<AtomicBool>,
+    op_lock: Mutex<()>,
+    inner: StdMutex<InnerState>,
+}
+
+fn canonical_flag_key(flag: &str) -> &str {
+    match flag {
+        "--ctx-size" | "-c" => "-c",
+        "--model" | "-m" => "-m",
+        "--n-gpu-layers" | "-ngl" => "-ngl",
+        "--flash-attn" | "-fa" => "-fa",
+        "--parallel" | "-np" => "-np",
+        "--cache-type-k" | "-ctk" => "-ctk",
+        "--cache-type-v" | "-ctv" => "-ctv",
+        other => other,
+    }
+}
+
+fn is_standalone_bool_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--jinja"
+            | "--metrics"
+            | "--no-reasoning-preserve"
+            | "--mlock"
+            | "--no-mmap"
+            | "--cont-batching"
+            | "--no-cont-batching"
+            | "--webui"
+            | "--no-webui"
+    )
+}
+
+fn append_dedup_layer(pairs: &mut Vec<(String, Option<String>)>, tokens: &[String]) {
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        let (flag, val) = if tok.starts_with('-') {
+            if !is_standalone_bool_flag(tok)
+                && i + 1 < tokens.len()
+                && !tokens[i + 1].starts_with('-')
+            {
+                let v = tokens[i + 1].clone();
+                i += 2;
+                (tok.clone(), Some(v))
+            } else {
+                i += 1;
+                (tok.clone(), None)
+            }
+        } else {
+            i += 1;
+            (tok.clone(), None)
+        };
+
+        let key = canonical_flag_key(&flag);
+        if let Some(pos) = pairs.iter().position(|(f, _)| canonical_flag_key(f) == key) {
+            pairs.remove(pos);
+        }
+        pairs.push((flag, val));
+    }
+}
+
+/// Pure, deterministic CLI argument builder for `llama-server.exe`.
+/// Merges core flags, `base_args`, selected preset args, optional `--lora`,
+/// `extra_args`, and optional `fallback.oom_extra_args`, deduplicating single-value flags
+/// so later layers cleanly override earlier ones.
+pub fn assemble_server_args(
+    cfg: &AppConfig,
+    model: &ModelConfig,
+    preset_name: &str,
+    use_fallback: bool,
+    paths: &PortablePaths,
+) -> Vec<OsString> {
+    let mut pairs: Vec<(String, Option<String>)> = Vec::new();
+
+    let resolved_model = paths
+        .resolve_path(&model.model_path)
+        .to_string_lossy()
+        .into_owned();
+
+    let mut core = vec![
+        "-m".to_string(),
+        resolved_model,
+        "--host".to_string(),
+        cfg.network.host.clone(),
+        "--port".to_string(),
+        cfg.network.port.to_string(),
+    ];
+
+    if !model.alias.trim().is_empty() {
+        core.push("--alias".to_string());
+        core.push(model.alias.trim().to_string());
+    }
+
+    if let Some(api_key) = cfg.active_api_key() {
+        core.push("--api-key".to_string());
+        core.push(api_key.to_string());
+    }
+
+    append_dedup_layer(&mut pairs, &core);
+    append_dedup_layer(&mut pairs, &model.base_args);
+
+    let mut effective_lora = model.lora_path.trim().to_string();
+    if let Some(preset) = model.presets.get(preset_name) {
+        append_dedup_layer(&mut pairs, &preset.args);
+        if !preset.lora_path.trim().is_empty() {
+            effective_lora = preset.lora_path.trim().to_string();
+        }
+    }
+
+    if !effective_lora.is_empty() {
+        let resolved_lora = paths
+            .resolve_path(&effective_lora)
+            .to_string_lossy()
+            .into_owned();
+        append_dedup_layer(&mut pairs, &["--lora".to_string(), resolved_lora]);
+    }
+
+    if cfg.general.kv_cache_persistence {
+        let slots_dir = paths
+            .resolve_path(&cfg.general.cache_dir)
+            .join("slots")
+            .to_string_lossy()
+            .into_owned();
+        append_dedup_layer(&mut pairs, &["--slot-save-path".to_string(), slots_dir]);
+    }
+
+    append_dedup_layer(&mut pairs, &model.extra_args);
+
+    if use_fallback {
+        append_dedup_layer(&mut pairs, &cfg.fallback.oom_extra_args);
+    }
+
+    let mut out = Vec::with_capacity(pairs.len() * 2);
+    for (flag, val) in pairs {
+        out.push(OsString::from(flag));
+        if let Some(v) = val {
+            out.push(OsString::from(v));
+        }
+    }
+    out
+}
+
+/// Redacts `--api-key <secret>` (and `--api-key=<secret>`) from CLI arguments for safe Debug Summary export.
+pub fn redact_cli_args(args: &[OsString]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+
+    for raw in args {
+        let s = raw.to_string_lossy().into_owned();
+        if redact_next {
+            out.push("<REDACTED>".to_string());
+            redact_next = false;
+            continue;
+        }
+        if s == "--api-key" {
+            out.push(s);
+            redact_next = true;
+        } else if s.starts_with("--api-key=") {
+            out.push("--api-key=<REDACTED>".to_string());
+        } else {
+            out.push(s);
+        }
+    }
+
+    out
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl ServerManager {
+    pub fn new(paths: PortablePaths, config: AppConfig) -> Self {
+        let models_dir = paths.resolve_path(&config.general.models_dir);
+        let discovered = models::scan_models(&models_dir, &config, &paths);
+        let benchmark_history = BenchmarkHistory::load(&paths.benchmarks_path);
+        let last_benchmark = benchmark_history.entries.last().map(|e| BenchmarkResult {
+            timestamp: e.timestamp.clone(),
+            model_id: e.model_id.clone(),
+            model_name: e.model_name.clone(),
+            preset: e.preset.clone(),
+            prompt_tokens: 0,
+            predicted_tokens: 0,
+            prompt_per_second: e.prefill_tps,
+            predicted_per_second: e.gen_tps,
+            draft_n: None,
+            draft_n_accepted: None,
+            draft_acceptance_rate: e.mtp_acceptance_pct,
+            baseline_tps: benchmark::BASELINE_GENERATION_TPS,
+        });
+
+        Self {
+            paths,
+            is_quitting: Arc::new(AtomicBool::new(false)),
+            op_lock: Mutex::new(()),
+            inner: StdMutex::new(InnerState {
+                config,
+                models: discovered,
+                status: ServerStateKind::Sleeping,
+                loading_started_ms: None,
+                crash_info: None,
+                updates: None,
+                updates_checking: false,
+                rocm_updating: false,
+                last_benchmark,
+                benchmark_running: false,
+                benchmark_history,
+                hf_importing: false,
+                hf_cancel: None,
+                hf_active_dest_dir: None,
+                last_log_pair: None,
+                initial_update_triggered: false,
+                last_status_note: None,
+                last_exit_instant: None,
+                active_cancel: None,
+                active_run_id: 0,
+                running: None,
+            }),
+        }
+    }
+
+    pub fn config_clone(&self) -> AppConfig {
+        self.inner.lock().unwrap().config.clone()
+    }
+
+    pub fn snapshot(&self, app: &AppHandle) -> ServerSnapshot {
+        let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+        let guard = self.inner.lock().unwrap();
+
+        let active_model_name = guard
+            .models
+            .iter()
+            .find(|m| m.id == guard.config.active.model)
+            .map(|m| m.display_name.clone())
+            .or_else(|| {
+                guard
+                    .config
+                    .models
+                    .get(&guard.config.active.model)
+                    .map(|m| m.display_name.clone())
+            })
+            .unwrap_or_else(|| guard.config.active.model.clone());
+
+        ServerSnapshot {
+            status: guard.status,
+            active_model_id: guard.config.active.model.clone(),
+            active_model_name,
+            active_preset: guard.config.active.preset.clone(),
+            host: guard.config.network.host.clone(),
+            port: guard.config.network.port,
+            lan_mode: guard.config.is_lan_mode(),
+            lan_api_key: guard.config.network.lan_api_key.clone(),
+            browser_app_mode: guard.config.browser.app_mode,
+            global_hotkey: guard.config.ergonomics.global_hotkey.clone(),
+            idle_unload_minutes: guard.config.ergonomics.idle_unload_minutes,
+            gpu_conflict_watchlist: guard.config.ergonomics.gpu_conflict_watchlist.clone(),
+            startup_mode: guard.config.general.startup_mode,
+            kv_cache_persistence: guard.config.general.kv_cache_persistence,
+            defender_check_dismissed: guard.config.general.defender_check_dismissed,
+            autostart_enabled,
+            loading_started_ms: guard.loading_started_ms,
+            crash_info: guard.crash_info.clone(),
+            models: guard.models.clone(),
+            updates: guard.updates.clone(),
+            updates_checking: guard.updates_checking,
+            rocm_updating: guard.rocm_updating,
+            last_benchmark: guard.last_benchmark.clone(),
+            benchmark_running: guard.benchmark_running,
+            benchmark_history: guard.benchmark_history.recent(10),
+            hf_importing: guard.hf_importing,
+            active_log_out: guard
+                .last_log_pair
+                .as_ref()
+                .map(|p| p.out_path.to_string_lossy().into_owned()),
+            active_log_err: guard
+                .last_log_pair
+                .as_ref()
+                .map(|p| p.err_path.to_string_lossy().into_owned()),
+            last_status_note: guard.last_status_note.clone(),
+        }
+    }
+
+    pub fn emit_state(&self, app: &AppHandle) {
+        let snap = self.snapshot(app);
+        let _ = app.emit("state-changed", &snap);
+        tray::refresh_tray(app, &snap);
+    }
+
+    fn send_toast(app: &AppHandle, title: &str, body: &str) {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+
+    /// Stops any currently running `llama-server.exe` cleanly via JobGuard and awaits full OS exit.
+    async fn stop_internal(&self) {
+        let (cancel_tx, running_arc) = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            (guard.active_cancel.take(), guard.running.take())
+        };
+
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(true);
+        }
+
+        if let Some(proc_arc) = running_arc {
+            let exited = tokio::task::spawn_blocking(move || {
+                let mut proc_opt = proc_arc.lock().unwrap();
+                if let Some(mut proc) = proc_opt.take() {
+                    proc.job.terminate();
+                    let _ = proc.child.kill();
+                    let _ = proc.child.wait();
+                    return true;
+                }
+                false
+            })
+            .await
+            .unwrap_or(false);
+
+            if exited {
+                self.inner.lock().unwrap().last_exit_instant = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Immediate force-kill for exit / Quit.
+    pub fn force_kill_sync(&self) {
+        let (cancel_tx, running_arc) = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            (guard.active_cancel.take(), guard.running.take())
+        };
+
+        if let Some(tx) = cancel_tx {
+            let _ = tx.send(true);
+        }
+
+        if let Some(proc_arc) = running_arc {
+            if let Ok(mut proc_opt) = proc_arc.lock() {
+                if let Some(mut proc) = proc_opt.take() {
+                    proc.job.terminate();
+                    let _ = proc.child.kill();
+                    let _ = proc.child.wait();
+                }
+            }
+        }
+    }
+
+    /// Starts (or restarts) `llama-server.exe` with the active model/preset.
+    pub async fn start_server(
+        self: &Arc<Self>,
+        app: AppHandle,
+        open_browser_on_ready: bool,
+        use_fallback: bool,
+    ) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+        self.start_server_locked(app, open_browser_on_ready, use_fallback)
+            .await
+    }
+
+    async fn start_server_locked(
+        self: &Arc<Self>,
+        app: AppHandle,
+        open_browser_on_ready: bool,
+        use_fallback: bool,
+    ) -> Result<(), String> {
+        // Stop any existing server and await full exit first
+        self.stop_internal().await;
+
+        // Enforce VRAM release cooldown before spawning a new ROCm instance
+        let (cooldown_remaining, cfg, discovered) = {
+            let mut guard = self.inner.lock().unwrap();
+            let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
+
+            let cooldown = Duration::from_millis(guard.config.general.vram_release_cooldown_ms);
+            let rem = guard.last_exit_instant.and_then(|t| {
+                let elapsed = t.elapsed();
+                if elapsed < cooldown {
+                    Some(cooldown - elapsed)
+                } else {
+                    None
+                }
+            });
+
+            guard.status = ServerStateKind::Loading;
+            guard.loading_started_ms = Some(now_epoch_ms());
+            guard.crash_info = None;
+            guard.last_status_note = if use_fallback {
+                Some("Starting with Safe Fallback flags".to_string())
+            } else {
+                None
+            };
+
+            (rem, guard.config.clone(), guard.models.clone())
+        };
+
+        self.emit_state(&app);
+
+        if let Some(rem) = cooldown_remaining {
+            tokio::time::sleep(rem).await;
+        }
+
+        let server_exe = self.paths.resolve_path(&cfg.general.server_exe);
+        if !server_exe.is_file() {
+            let msg = format!("llama-server.exe not found at {}", server_exe.display());
+            self.set_error_state(&app, None, msg.clone(), Vec::new());
+            return Err(msg);
+        }
+
+        let model_cfg = match models::resolve_model_config(&cfg, &discovered, &cfg.active.model) {
+            Some(m) => m,
+            None => {
+                let msg = format!("Active model '{}' not found", cfg.active.model);
+                self.set_error_state(&app, None, msg.clone(), Vec::new());
+                return Err(msg);
+            }
+        };
+
+        let resolved_model_file = self.paths.resolve_path(&model_cfg.model_path);
+        if !resolved_model_file.is_file() {
+            let msg = format!("Model file not found at {}", resolved_model_file.display());
+            self.set_error_state(&app, None, msg.clone(), Vec::new());
+            return Err(msg);
+        }
+
+        let logs_dir = self.paths.resolve_path(&cfg.general.logs_dir);
+        if cfg.general.kv_cache_persistence {
+            let slots_dir = self.paths.resolve_path(&cfg.general.cache_dir).join("slots");
+            let _ = std::fs::create_dir_all(&slots_dir);
+        }
+        let log_pair = match logs::prepare_run_logs(
+            &logs_dir,
+            &cfg.active.model,
+            cfg.general.max_logs,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.set_error_state(&app, None, e.clone(), Vec::new());
+                return Err(e);
+            }
+        };
+
+        let out_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_pair.out_path)
+            .map_err(|e| format!("Failed to open stdout log: {}", e))?;
+        let err_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_pair.err_path)
+            .map_err(|e| format!("Failed to open stderr log: {}", e))?;
+
+        let args = assemble_server_args(
+            &cfg,
+            &model_cfg,
+            &cfg.active.preset,
+            use_fallback,
+            &self.paths,
+        );
+
+        let job = match JobGuard::new() {
+            Ok(j) => j,
+            Err(e) => {
+                self.set_error_state(&app, None, e.clone(), Vec::new());
+                return Err(e);
+            }
+        };
+
+        let mut cmd = Command::new(&server_exe);
+        cmd.args(&args)
+            .env("HIP_VISIBLE_DEVICES", &cfg.general.hip_visible_devices)
+            .stdout(Stdio::from(out_file))
+            .stderr(Stdio::from(err_file))
+            .creation_flags(CREATE_NO_WINDOW);
+
+        if let Some(parent) = server_exe.parent() {
+            cmd.current_dir(parent);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("Failed to spawn llama-server.exe: {}", e);
+                self.set_error_state(&app, None, msg.clone(), Vec::new());
+                return Err(msg);
+            }
+        };
+
+        if let Err(e) = job.assign_process_handle(child.as_raw_handle()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.set_error_state(&app, None, e.clone(), Vec::new());
+            return Err(e);
+        }
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let proc_arc = Arc::new(StdMutex::new(Some(RunningProcess {
+            child,
+            job,
+            logs: log_pair.clone(),
+        })));
+
+        let run_id = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            guard.active_cancel = Some(cancel_tx);
+            guard.running = Some(Arc::clone(&proc_arc));
+            guard.last_log_pair = Some(log_pair.clone());
+            guard.active_run_id
+        };
+
+        // Spawn async health poller + active watchdog
+        let mgr = Arc::clone(self);
+        let app_clone = app.clone();
+        let port = cfg.network.port;
+        let api_key = cfg.active_api_key().map(|s| s.to_string());
+        let browser_cfg = cfg.browser.clone();
+        let err_path = log_pair.err_path.clone();
+
+        tokio::spawn(async move {
+            mgr.supervise_run(
+                app_clone,
+                run_id,
+                proc_arc,
+                cancel_rx,
+                port,
+                api_key,
+                browser_cfg,
+                err_path,
+                open_browser_on_ready,
+            )
+            .await;
+        });
+
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn supervise_run(
+        self: Arc<Self>,
+        app: AppHandle,
+        run_id: u64,
+        proc_arc: Arc<StdMutex<Option<RunningProcess>>>,
+        mut cancel_rx: watch::Receiver<bool>,
+        port: u16,
+        api_key: Option<String>,
+        browser_cfg: crate::config::BrowserConfig,
+        err_path: PathBuf,
+        open_browser_on_ready: bool,
+    ) {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(1200))
+            .build()
+            .unwrap_or_default();
+
+        let health_url = format!("http://127.0.0.1:{}/health", port);
+
+        // Phase A: Poll /health every 250 ms until HTTP 200
+        loop {
+            if *cancel_rx.borrow() {
+                return;
+            }
+
+            if let Some(exit_code) = Self::check_child_exited(&proc_arc) {
+                self.handle_unexpected_exit(&app, run_id, exit_code, &err_path);
+                return;
+            }
+
+            let mut req = client.get(&health_url);
+            if let Some(ref k) = api_key {
+                req = req.bearer_auth(k);
+            }
+
+            let healthy = match req.send().await {
+                Ok(resp) => resp.status().is_success(),
+                Err(_) => false,
+            };
+
+            if healthy {
+                break;
+            }
+
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Transition to Ready
+        let should_trigger_updates = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.active_run_id != run_id {
+                return;
+            }
+            guard.status = ServerStateKind::Ready;
+            guard.loading_started_ms = None;
+            guard.crash_info = None;
+            let trigger = !guard.initial_update_triggered;
+            if trigger {
+                guard.initial_update_triggered = true;
+            }
+            trigger
+        };
+
+        self.emit_state(&app);
+
+        if open_browser_on_ready {
+            let _ = win32_process::open_web_ui(&browser_cfg, port);
+        }
+
+        // Non-blocking post-launch update check (after /health == 200)
+        if should_trigger_updates {
+            let mgr_u = Arc::clone(&self);
+            let app_u = app.clone();
+            tokio::spawn(async move {
+                mgr_u.check_updates_now(app_u).await;
+            });
+        }
+
+        // Phase B: Active Watchdog (Idle Auto-Unload every 2.5s, GPU Conflict every 5s)
+        let slots_url = format!("http://127.0.0.1:{}/slots", port);
+        let mut last_activity = Instant::now();
+        let mut last_fingerprint = String::new();
+        let mut last_gpu_check = Instant::now();
+
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(2500)) => {}
+                _ = cancel_rx.changed() => {
+                    if *cancel_rx.borrow() {
+                        return;
+                    }
+                }
+            }
+
+            if *cancel_rx.borrow() {
+                return;
+            }
+
+            if let Some(exit_code) = Self::check_child_exited(&proc_arc) {
+                self.handle_unexpected_exit(&app, run_id, exit_code, &err_path);
+                return;
+            }
+
+            let (idle_minutes, watchlist) = {
+                let guard = self.inner.lock().unwrap();
+                if guard.active_run_id != run_id {
+                    return;
+                }
+                (
+                    guard.config.ergonomics.idle_unload_minutes,
+                    guard.config.ergonomics.gpu_conflict_watchlist.clone(),
+                )
+            };
+
+            // 1. Poll /slots to track Generating vs Ready and idle activity
+            let mut req = client.get(&slots_url);
+            if let Some(ref k) = api_key {
+                req = req.bearer_auth(k);
+            }
+
+            if let Ok(resp) = req.send().await {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        let (is_generating, fingerprint) = parse_slots_activity(&json);
+                        if is_generating || (!fingerprint.is_empty() && fingerprint != last_fingerprint)
+                        {
+                            last_activity = Instant::now();
+                            last_fingerprint = fingerprint;
+                        }
+
+                        let desired = if is_generating {
+                            ServerStateKind::Generating
+                        } else {
+                            ServerStateKind::Ready
+                        };
+
+                        let changed = {
+                            let mut guard = self.inner.lock().unwrap();
+                            if guard.active_run_id != run_id {
+                                return;
+                            }
+                            if guard.status != desired {
+                                guard.status = desired;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+
+                        if changed {
+                            self.emit_state(&app);
+                        }
+                    }
+                }
+            }
+
+            // 2. Idle Auto-Unload check
+            if idle_minutes > 0 && last_activity.elapsed() >= Duration::from_secs(idle_minutes * 60)
+            {
+                let note = format!("Unloaded after {}m idle to free VRAM", idle_minutes);
+                self.unload_with_note(&app, Some(note.clone())).await;
+                Self::send_toast(&app, "AIAI Launcher — Model Unloaded", &note);
+                return;
+            }
+
+            // 3. GPU Conflict Auto-Pause check (every 5s)
+            if last_gpu_check.elapsed() >= Duration::from_secs(5) {
+                last_gpu_check = Instant::now();
+                if let Some(conflict) = win32_process::find_conflicting_process(&watchlist) {
+                    let note = format!("Paused for {} (20 GB VRAM freed)", conflict);
+                    self.unload_with_note(&app, Some(note.clone())).await;
+                    Self::send_toast(&app, "AIAI Launcher — GPU Conflict Auto-Pause", &note);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn check_child_exited(proc_arc: &Arc<StdMutex<Option<RunningProcess>>>) -> Option<Option<i32>> {
+        let mut guard = proc_arc.lock().unwrap();
+        let proc = guard.as_mut()?;
+        match proc.child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code();
+                *guard = None;
+                Some(code)
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_unexpected_exit(
+        &self,
+        app: &AppHandle,
+        run_id: u64,
+        exit_code: Option<i32>,
+        err_path: &PathBuf,
+    ) {
+        let tail = logs::read_last_lines(err_path, 15);
+        let msg = match exit_code {
+            Some(c) => format!("llama-server.exe exited unexpectedly (exit code {})", c),
+            None => "llama-server.exe terminated unexpectedly".to_string(),
+        };
+
+        let should_emit = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.active_run_id != run_id {
+                return;
+            }
+            guard.running = None;
+            guard.active_cancel = None;
+            guard.last_exit_instant = Some(Instant::now());
+            guard.status = ServerStateKind::Error;
+            guard.loading_started_ms = None;
+            guard.crash_info = Some(CrashInfo {
+                exit_code,
+                message: msg.clone(),
+                stderr_tail: tail,
+            });
+            true
+        };
+
+        if should_emit {
+            self.emit_state(app);
+            Self::send_toast(
+                app,
+                "AIAI Launcher — Server Crashed",
+                &format!("{}. Open Dashboard to restart with Safe Fallback.", msg),
+            );
+        }
+    }
+
+    fn set_error_state(
+        &self,
+        app: &AppHandle,
+        exit_code: Option<i32>,
+        message: String,
+        stderr_tail: Vec<String>,
+    ) {
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.status = ServerStateKind::Error;
+            guard.loading_started_ms = None;
+            guard.crash_info = Some(CrashInfo {
+                exit_code,
+                message,
+                stderr_tail,
+            });
+        }
+        self.emit_state(app);
+    }
+
+    pub async fn unload_with_note(&self, app: &AppHandle, note: Option<String>) {
+        let _op = self.op_lock.lock().await;
+        self.stop_internal().await;
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.status = ServerStateKind::Sleeping;
+            guard.loading_started_ms = None;
+            guard.crash_info = None;
+            guard.last_status_note = note;
+        }
+        self.emit_state(app);
+    }
+
+    pub async fn cancel_load(&self, app: &AppHandle) {
+        self.unload_with_note(app, Some("Load cancelled by user".to_string()))
+            .await;
+    }
+
+    pub async fn open_web_ui_or_wake(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+        let (status, browser_cfg, port) = {
+            let guard = self.inner.lock().unwrap();
+            (
+                guard.status,
+                guard.config.browser.clone(),
+                guard.config.network.port,
+            )
+        };
+
+        match status {
+            ServerStateKind::Ready | ServerStateKind::Generating => {
+                win32_process::open_web_ui(&browser_cfg, port)
+            }
+            ServerStateKind::Loading => Ok(()),
+            ServerStateKind::Sleeping | ServerStateKind::Error => {
+                self.start_server(app, true, false).await
+            }
+        }
+    }
+
+    pub async fn switch_model(
+        self: &Arc<Self>,
+        app: AppHandle,
+        model_id: String,
+    ) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+        let was_active = {
+            let mut guard = self.inner.lock().unwrap();
+            let preset = guard
+                .models
+                .iter()
+                .find(|m| m.id == model_id)
+                .and_then(|m| m.presets.first().cloned())
+                .unwrap_or_else(|| "default".to_string());
+
+            guard.config.active.model = model_id;
+            guard.config.active.preset = preset;
+            guard.config.save_atomic(&self.paths.config_path)?;
+            matches!(
+                guard.status,
+                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+            )
+        };
+
+        if was_active {
+            self.start_server_locked(app, false, false).await
+        } else {
+            self.emit_state(&app);
+            Ok(())
+        }
+    }
+
+    pub async fn switch_preset(
+        self: &Arc<Self>,
+        app: AppHandle,
+        preset_name: String,
+    ) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+        let was_active = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.active.preset = preset_name;
+            guard.config.save_atomic(&self.paths.config_path)?;
+            matches!(
+                guard.status,
+                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+            )
+        };
+
+        if was_active {
+            self.start_server_locked(app, false, false).await
+        } else {
+            self.emit_state(&app);
+            Ok(())
+        }
+    }
+
+    pub async fn toggle_lan_mode(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+        let was_active = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.config.is_lan_mode() {
+                guard.config.network.host = "127.0.0.1".to_string();
+            } else {
+                guard.config.network.host = "0.0.0.0".to_string();
+                if guard.config.network.lan_api_key.trim().is_empty() {
+                    guard.config.network.lan_api_key = crate::config::generate_lan_api_key();
+                }
+            }
+            guard.config.save_atomic(&self.paths.config_path)?;
+            matches!(
+                guard.status,
+                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+            )
+        };
+
+        if was_active {
+            self.start_server_locked(app, false, false).await
+        } else {
+            self.emit_state(&app);
+            Ok(())
+        }
+    }
+
+    pub fn toggle_browser_app_mode(&self, app: &AppHandle) -> Result<(), String> {
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.browser.app_mode = !guard.config.browser.app_mode;
+            guard.config.save_atomic(&self.paths.config_path)?;
+        }
+        self.emit_state(app);
+        Ok(())
+    }
+
+    pub fn toggle_autostart(&self, app: &AppHandle) -> Result<bool, String> {
+        let manager = app.autolaunch();
+        let currently_enabled = manager.is_enabled().unwrap_or(false);
+        if currently_enabled {
+            manager
+                .disable()
+                .map_err(|e| format!("Failed to disable autostart: {}", e))?;
+        } else {
+            manager
+                .enable()
+                .map_err(|e| format!("Failed to enable autostart: {}", e))?;
+        }
+        let now_enabled = manager.is_enabled().unwrap_or(!currently_enabled);
+        self.emit_state(app);
+        Ok(now_enabled)
+    }
+
+    pub fn reload_config(&self, app: &AppHandle) -> Result<Option<String>, String> {
+        let new_cfg = AppConfig::load_from_file(&self.paths.config_path)?;
+        let logs_dir = self.paths.resolve_path(&new_cfg.general.logs_dir);
+        let cache_dir = self.paths.resolve_path(&new_cfg.general.cache_dir);
+        let _ = self.paths.ensure_dirs(&logs_dir, &cache_dir);
+
+        let models_dir = self.paths.resolve_path(&new_cfg.general.models_dir);
+        let discovered = models::scan_models(&models_dir, &new_cfg, &self.paths);
+
+        let hotkey_changed = {
+            let mut guard = self.inner.lock().unwrap();
+            let changed = if guard.config.ergonomics.global_hotkey != new_cfg.ergonomics.global_hotkey
+            {
+                Some(new_cfg.ergonomics.global_hotkey.clone())
+            } else {
+                None
+            };
+            guard.config = new_cfg;
+            guard.models = discovered;
+            guard.last_status_note = Some("Config reloaded from config.toml".to_string());
+            changed
+        };
+
+        self.emit_state(app);
+        Ok(hotkey_changed)
+    }
+
+    pub async fn check_updates_now(self: &Arc<Self>, app: AppHandle) {
+        let (server_exe, hf_repo, local_shards) = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.updates_checking {
+                return;
+            }
+            guard.updates_checking = true;
+
+            let server_exe = self.paths.resolve_path(&guard.config.general.server_exe);
+            let active_model = guard
+                .models
+                .iter()
+                .find(|m| m.id == guard.config.active.model);
+
+            let hf_repo = active_model
+                .map(|m| m.hf_repo.clone())
+                .filter(|s| !s.trim().is_empty());
+            let shards = active_model
+                .map(|m| m.shard_paths.iter().map(PathBuf::from).collect())
+                .unwrap_or_default();
+
+            (server_exe, hf_repo, shards)
+        };
+
+        self.emit_state(&app);
+
+        let result = updates::run_update_checks(
+            server_exe,
+            hf_repo,
+            local_shards,
+            self.paths.hash_cache_path.clone(),
+        )
+        .await;
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.updates = Some(result);
+            guard.updates_checking = false;
+        }
+
+        self.emit_state(&app);
+    }
+
+    pub fn set_startup_mode(&self, app: &AppHandle, mode: StartupMode) -> Result<(), String> {
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.general.startup_mode = mode;
+            guard.config.save_atomic(&self.paths.config_path)?;
+        }
+        self.emit_state(app);
+        Ok(())
+    }
+
+    pub async fn toggle_kv_cache_persistence(
+        self: &Arc<Self>,
+        app: AppHandle,
+    ) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+        let was_active = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.general.kv_cache_persistence = !guard.config.general.kv_cache_persistence;
+            if guard.config.general.kv_cache_persistence {
+                let slots_dir = self
+                    .paths
+                    .resolve_path(&guard.config.general.cache_dir)
+                    .join("slots");
+                let _ = std::fs::create_dir_all(&slots_dir);
+            }
+            guard.config.save_atomic(&self.paths.config_path)?;
+            matches!(
+                guard.status,
+                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+            )
+        };
+
+        if was_active {
+            self.start_server_locked(app, false, false).await
+        } else {
+            self.emit_state(&app);
+            Ok(())
+        }
+    }
+
+    pub async fn check_defender_exclusion(&self) -> DefenderCheckResult {
+        let models_dir = {
+            let guard = self.inner.lock().unwrap();
+            self.paths.resolve_path(&guard.config.general.models_dir)
+        };
+        defender::check_defender_exclusion(&models_dir).await
+    }
+
+    pub fn dismiss_defender_check(&self, app: &AppHandle) -> Result<(), String> {
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.general.defender_check_dismissed = true;
+            guard.config.save_atomic(&self.paths.config_path)?;
+        }
+        self.emit_state(app);
+        Ok(())
+    }
+
+    pub async fn poll_telemetry(&self) -> Option<TelemetrySnapshot> {
+        let (is_active, port, api_key) = {
+            let guard = self.inner.lock().unwrap();
+            let active = matches!(
+                guard.status,
+                ServerStateKind::Ready | ServerStateKind::Generating
+            );
+            (
+                active,
+                guard.config.network.port,
+                guard.config.active_api_key().map(|s| s.to_string()),
+            )
+        };
+
+        if !is_active {
+            return None;
+        }
+
+        Some(telemetry::poll_live_telemetry(port, api_key.as_deref()).await)
+    }
+
+    pub async fn run_speed_test(
+        self: &Arc<Self>,
+        app: AppHandle,
+    ) -> Result<BenchmarkResult, String> {
+        let (port, api_key, model_id, model_name, preset) = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.status != ServerStateKind::Ready {
+                return Err("Server must be Ready (idle) to run a speed test".to_string());
+            }
+            if guard.benchmark_running {
+                return Err("A speed test is already in progress".to_string());
+            }
+            guard.benchmark_running = true;
+
+            let model_id = guard.config.active.model.clone();
+            let model_name = guard
+                .models
+                .iter()
+                .find(|m| m.id == model_id)
+                .map(|m| m.display_name.clone())
+                .unwrap_or_else(|| model_id.clone());
+
+            (
+                guard.config.network.port,
+                guard.config.active_api_key().map(|s| s.to_string()),
+                model_id,
+                model_name,
+                guard.config.active.preset.clone(),
+            )
+        };
+
+        self.emit_state(&app);
+
+        let res = benchmark::run_speed_test(
+            port,
+            api_key.as_deref(),
+            &model_id,
+            &model_name,
+            &preset,
+        )
+        .await;
+
+        let llama_build = {
+            let (cached, server_exe) = {
+                let guard = self.inner.lock().unwrap();
+                (
+                    guard
+                        .updates
+                        .as_ref()
+                        .and_then(|u| u.runtime.current_version.clone()),
+                    self.paths.resolve_path(&guard.config.general.server_exe),
+                )
+            };
+            match cached {
+                Some(v) => v,
+                None => updates::detect_local_rocm_version(server_exe)
+                    .await
+                    .unwrap_or_else(|| "unknown".to_string()),
+            }
+        };
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.benchmark_running = false;
+            if let Ok(ref b) = res {
+                let entry = benchmark::to_history_entry(b, &llama_build);
+                let saved = guard.benchmark_history.append_with_delta(entry);
+                let _ = guard
+                    .benchmark_history
+                    .save_atomic(&self.paths.benchmarks_path);
+                let delta_str = saved
+                    .delta_gen_tps
+                    .map(|d| format!(" ({:+.1})", d))
+                    .unwrap_or_default();
+                guard.last_benchmark = Some(b.clone());
+                guard.last_status_note = Some(format!(
+                    "Speed test: {:.1} tok/s gen{} • {:.0} tok/s prefill",
+                    b.predicted_per_second, delta_str, b.prompt_per_second
+                ));
+            }
+        }
+
+        self.emit_state(&app);
+        res
+    }
+
+    pub async fn update_rocm_runtime(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+        let _op = self.op_lock.lock().await;
+
+        let (was_active, asset_url, asset_name, install_dir, cache_dir, cooldown_ms) = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.rocm_updating {
+                return Err("ROCm runtime update already in progress".to_string());
+            }
+
+            let runtime = guard
+                .updates
+                .as_ref()
+                .map(|u| &u.runtime)
+                .ok_or_else(|| "Run 'Check Now' first to discover the latest ROCm release".to_string())?;
+            let url = runtime
+                .asset_url
+                .clone()
+                .ok_or_else(|| "No Windows gfx110X .zip asset found in latest release".to_string())?;
+            let name = runtime
+                .asset_name
+                .clone()
+                .unwrap_or_else(|| "llamacpp-rocm-update.zip".to_string());
+
+            let server_exe = self.paths.resolve_path(&guard.config.general.server_exe);
+            let install_dir = server_exe
+                .parent()
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| "Invalid server_exe path".to_string())?;
+            let cache_dir = self.paths.resolve_path(&guard.config.general.cache_dir);
+            let was_active = matches!(
+                guard.status,
+                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+            );
+            let cooldown_ms = guard.config.general.vram_release_cooldown_ms;
+
+            guard.rocm_updating = true;
+            (was_active, url, name, install_dir, cache_dir, cooldown_ms)
+        };
+
+        self.emit_state(&app);
+
+        let emit_progress = |stage: &str, percent: Option<u8>, message: String| {
+            let _ = app.emit(
+                "rocm-update-progress",
+                RocmUpdateProgress {
+                    stage: stage.to_string(),
+                    percent,
+                    message,
+                },
+            );
+        };
+
+        let result: Result<(), String> = async {
+            if was_active {
+                emit_progress("stopping", None, "Stopping llama-server and releasing VRAM...".into());
+                self.stop_internal().await;
+                {
+                    let mut guard = self.inner.lock().unwrap();
+                    guard.status = ServerStateKind::Sleeping;
+                    guard.loading_started_ms = None;
+                }
+                self.emit_state(&app);
+                tokio::time::sleep(Duration::from_millis(cooldown_ms)).await;
+            }
+
+            let zip_path = cache_dir.join("updates").join(&asset_name);
+            emit_progress("downloading", Some(0), format!("Downloading {}...", asset_name));
+
+            let app_dl = app.clone();
+            rocm_updater::download_zip_with_progress(&asset_url, &zip_path, |pct, done, total| {
+                let mb_done = done as f64 / (1024.0 * 1024.0);
+                let msg = match total {
+                    Some(t) => format!(
+                        "Downloading... {:.1} / {:.1} MB",
+                        mb_done,
+                        t as f64 / (1024.0 * 1024.0)
+                    ),
+                    None => format!("Downloading... {:.1} MB", mb_done),
+                };
+                let _ = app_dl.emit(
+                    "rocm-update-progress",
+                    RocmUpdateProgress {
+                        stage: "downloading".to_string(),
+                        percent: pct,
+                        message: msg,
+                    },
+                );
+            })
+            .await?;
+
+            emit_progress(
+                "extracting",
+                None,
+                "Backing up current runtime, extracting new build, and verifying ROCm0...".into(),
+            );
+
+            let install_clone = install_dir.clone();
+            let zip_clone = zip_path.clone();
+            tokio::task::spawn_blocking(move || {
+                rocm_updater::apply_update_with_verifier(
+                    &install_clone,
+                    &zip_clone,
+                    rocm_updater::verify_rocm0_device,
+                )
+            })
+            .await
+            .map_err(|e| format!("Update task panicked: {}", e))??;
+
+            emit_progress("done", Some(100), "ROCm0 verified! Runtime updated cleanly.".into());
+            Ok(())
+        }
+        .await;
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.rocm_updating = false;
+            match &result {
+                Ok(()) => {
+                    guard.last_status_note = Some("ROCm runtime updated and verified (ROCm0)".into());
+                }
+                Err(e) => {
+                    guard.last_status_note = Some(format!("ROCm update error: {}", e));
+                }
+            }
+        }
+        self.emit_state(&app);
+
+        if result.is_ok() {
+            // Automatically remove stale downloaded .zip files after a successful ROCm update
+            let _ = storage::clear_directory_contents(&cache_dir.join("updates"));
+
+            // Refresh version check
+            let mgr_u = Arc::clone(self);
+            let app_u = app.clone();
+            tokio::spawn(async move {
+                mgr_u.check_updates_now(app_u).await;
+            });
+
+            if was_active {
+                let _ = self.start_server_locked(app, false, false).await;
+            }
+        }
+
+        result
+    }
+
+    pub fn read_active_log_tail(&self, stream: &str, offset: u64) -> LogTailChunk {
+        let path_opt = {
+            let guard = self.inner.lock().unwrap();
+            guard.last_log_pair.as_ref().map(|p| {
+                if stream == "out" {
+                    p.out_path.clone()
+                } else {
+                    p.err_path.clone()
+                }
+            })
+        };
+
+        match path_opt {
+            Some(path) => logs::read_log_chunk(&path, offset),
+            None => LogTailChunk {
+                path: String::new(),
+                next_offset: 0,
+                content: String::new(),
+                reset: false,
+            },
+        }
+    }
+
+    pub async fn build_debug_summary(&self) -> String {
+        let (cfg, discovered, cached_ver, last_bench) = {
+            let guard = self.inner.lock().unwrap();
+            (
+                guard.config.clone(),
+                guard.models.clone(),
+                guard
+                    .updates
+                    .as_ref()
+                    .and_then(|u| u.runtime.current_version.clone()),
+                guard.last_benchmark.clone(),
+            )
+        };
+
+        let server_exe = self.paths.resolve_path(&cfg.general.server_exe);
+        let version = match cached_ver {
+            Some(v) => v,
+            None => updates::detect_local_rocm_version(server_exe)
+                .await
+                .unwrap_or_else(|| "unknown".to_string()),
+        };
+
+        let vram = tokio::task::spawn_blocking(dxgi::query_amd_vram)
+            .await
+            .ok()
+            .flatten();
+
+        let gpu_line = match vram {
+            Some(v) => format!(
+                "{} ({:.2} / {:.2} GB used, {:.1} GB dedicated)",
+                v.adapter_name,
+                v.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                v.budget_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                v.dedicated_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+            ),
+            None => "DXGI unavailable".to_string(),
+        };
+
+        let resolved_flags = models::resolve_model_config(&cfg, &discovered, &cfg.active.model)
+            .map(|mc| {
+                let args = assemble_server_args(
+                    &cfg,
+                    &mc,
+                    &cfg.active.preset,
+                    false,
+                    &self.paths,
+                );
+                redact_cli_args(&args).join(" ")
+            })
+            .unwrap_or_else(|| "<model not resolved>".to_string());
+
+        let bench_line = match last_bench {
+            Some(b) => {
+                let mtp = b
+                    .draft_acceptance_rate
+                    .map(|r| format!(", MTP accept {:.1}%", r))
+                    .unwrap_or_default();
+                format!(
+                    "{:.1} tok/s gen, {:.1} tok/s prefill{} ({})",
+                    b.predicted_per_second, b.prompt_per_second, mtp, b.timestamp
+                )
+            }
+            None => "No speed test run in this session".to_string(),
+        };
+
+        format!(
+            "=== AIAI Launcher Debug Summary ===\n\
+             GPU: {}\n\
+             llama.cpp ROCm Build: {}\n\
+             Active Model: {} (preset: {})\n\
+             Endpoint: {}:{} (LAN: {}, KV Persist: {})\n\
+             Effective CLI Flags: {}\n\
+             Last Benchmark: {}",
+            gpu_line,
+            version,
+            cfg.active.model,
+            cfg.active.preset,
+            cfg.network.host,
+            cfg.network.port,
+            cfg.is_lan_mode(),
+            cfg.general.kv_cache_persistence,
+            resolved_flags,
+            bench_line
+        )
+    }
+
+    // --- Phase 3: Hugging Face Model Importer ---
+
+    pub async fn inspect_hf_repo(&self, repo_input: String) -> Result<HfRepoInspection, String> {
+        let models_dir = {
+            let guard = self.inner.lock().unwrap();
+            self.paths.resolve_path(&guard.config.general.models_dir)
+        };
+        hf_importer::inspect_hf_repo(&repo_input, &models_dir).await
+    }
+
+    pub async fn start_hf_import(
+        self: &Arc<Self>,
+        app: AppHandle,
+        repo_id: String,
+        quant: HfQuantEntry,
+        custom_slug: Option<String>,
+    ) -> Result<(), String> {
+        let (slug, dest_dir, models_dir, mut cancel_rx) = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.hf_importing {
+                return Err("Another model import is already in progress".to_string());
+            }
+
+            let raw_slug = custom_slug
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| quant.suggested_slug.clone());
+
+            let slug: String = raw_slug
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>()
+                .trim_matches('-')
+                .to_string();
+
+            if slug.is_empty() {
+                return Err("Invalid model folder slug".to_string());
+            }
+
+            let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            let dest_dir = models_dir.join(&slug);
+
+            // Pre-check disk space accounting for any bytes already present for resume
+            let already = hf_importer::bytes_already_on_disk(&dest_dir, &quant.shards);
+            let free_bytes = win32_process::get_disk_space(&models_dir)
+                .map(|d| d.free_bytes)
+                .unwrap_or(0);
+            if free_bytes > 0 {
+                hf_importer::check_disk_space_requirement(free_bytes, quant.total_bytes, already)?;
+            }
+
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            guard.hf_importing = true;
+            guard.hf_cancel = Some(cancel_tx);
+            guard.hf_active_dest_dir = Some(dest_dir.clone());
+            (slug, dest_dir, models_dir, cancel_rx)
+        };
+
+        self.emit_state(&app);
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3600))
+            .user_agent("AIAI-Launcher/0.1.0")
+            .build()
+            .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+        let shard_total = quant.shards.len();
+        let total_bytes = quant.total_bytes;
+        let mut completed_bytes: u64 = 0;
+
+        let result: Result<(), String> = async {
+            for (idx, shard) in quant.shards.iter().enumerate() {
+                let app_p = app.clone();
+                let repo_p = repo_id.clone();
+                let slug_p = slug.clone();
+                let fname_p = shard.filename.clone();
+                let base_done = completed_bytes;
+                let shard_size = shard.size;
+
+                hf_importer::download_shard_resumable(
+                    &client,
+                    &dest_dir,
+                    shard,
+                    &self.paths.hash_cache_path,
+                    &mut cancel_rx,
+                    |shard_done, speed_mbps, stage| {
+                        let overall_done = base_done.saturating_add(shard_done);
+                        let percent = if total_bytes > 0 {
+                            ((overall_done.saturating_mul(100)) / total_bytes).min(100) as u8
+                        } else if shard_size > 0 {
+                            ((shard_done.saturating_mul(100)) / shard_size).min(100) as u8
+                        } else {
+                            0
+                        };
+                        let eta_secs = if speed_mbps > 0.05 && total_bytes > overall_done {
+                            let rem_mb = (total_bytes - overall_done) as f64 / (1024.0 * 1024.0);
+                            Some((rem_mb / speed_mbps).ceil() as u64)
+                        } else {
+                            None
+                        };
+                        let message = match stage {
+                            "verifying" => format!(
+                                "Verifying SHA-256 for shard {}/{} ({})...",
+                                idx + 1,
+                                shard_total,
+                                fname_p
+                            ),
+                            "already_verified" | "already_present" => format!(
+                                "Shard {}/{} already verified ({})",
+                                idx + 1,
+                                shard_total,
+                                fname_p
+                            ),
+                            _ => format!(
+                                "Downloading shard {}/{}: {}",
+                                idx + 1,
+                                shard_total,
+                                fname_p
+                            ),
+                        };
+
+                        let _ = app_p.emit(
+                            "hf-import-progress",
+                            HfImportProgress {
+                                repo_id: repo_p.clone(),
+                                slug: slug_p.clone(),
+                                stage: stage.to_string(),
+                                shard_index: idx + 1,
+                                shard_total,
+                                shard_filename: fname_p.clone(),
+                                bytes_downloaded: overall_done,
+                                total_bytes,
+                                speed_mbps,
+                                percent,
+                                eta_secs,
+                                message,
+                            },
+                        );
+                    },
+                )
+                .await?;
+
+                completed_bytes = completed_bytes.saturating_add(shard.size);
+            }
+            Ok(())
+        }
+        .await;
+
+        let primary_path = dest_dir.join(&quant.shards[0].filename);
+        let save_err = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.hf_importing = false;
+            guard.hf_cancel = None;
+            guard.hf_active_dest_dir = None;
+
+            match &result {
+                Ok(()) => {
+                    let model_cfg = hf_importer::build_imported_model_config(
+                        &repo_id,
+                        &quant,
+                        &slug,
+                        &primary_path,
+                    );
+                    guard.config.models.insert(slug.clone(), model_cfg);
+                    let err = guard.config.save_atomic(&self.paths.config_path).err();
+                    guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
+                    guard.last_status_note = Some(format!(
+                        "Imported {} ({} shard{})",
+                        quant.display_name,
+                        shard_total,
+                        if shard_total == 1 { "" } else { "s" }
+                    ));
+                    err
+                }
+                Err(e) => {
+                    guard.last_status_note = Some(format!("Import stopped: {}", e));
+                    None
+                }
+            }
+        };
+
+        self.emit_state(&app);
+
+        if let Some(err) = save_err {
+            return Err(err);
+        }
+
+        if result.is_ok() {
+            let _ = app.emit(
+                "hf-import-progress",
+                HfImportProgress {
+                    repo_id,
+                    slug,
+                    stage: "done".to_string(),
+                    shard_index: shard_total,
+                    shard_total,
+                    shard_filename: quant.shards[0].filename.clone(),
+                    bytes_downloaded: total_bytes,
+                    total_bytes,
+                    speed_mbps: 0.0,
+                    percent: 100,
+                    eta_secs: Some(0),
+                    message: "Model imported and verified!".to_string(),
+                },
+            );
+        }
+
+        result
+    }
+
+    pub fn cancel_hf_import(&self, cleanup_parts: bool) -> Result<(), String> {
+        let (tx_opt, dest_opt) = {
+            let mut guard = self.inner.lock().unwrap();
+            (guard.hf_cancel.take(), guard.hf_active_dest_dir.clone())
+        };
+
+        if let Some(tx) = tx_opt {
+            let _ = tx.send(true);
+        }
+
+        if cleanup_parts {
+            if let Some(dest) = dest_opt {
+                std::thread::spawn(move || {
+                    // Brief wait so stream file handle closes cleanly before removal
+                    std::thread::sleep(Duration::from_millis(350));
+                    if let Ok(entries) = std::fs::read_dir(&dest) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if p.extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.eq_ignore_ascii_case("part"))
+                                .unwrap_or(false)
+                            {
+                                let _ = std::fs::remove_file(&p);
+                            }
+                        }
+                    }
+                    // Remove destination folder only if now completely empty
+                    if std::fs::read_dir(&dest)
+                        .map(|mut d| d.next().is_none())
+                        .unwrap_or(false)
+                    {
+                        let _ = std::fs::remove_dir(&dest);
+                    }
+                });
+            }
+        }
+
+        Ok(())
+    }
+
+    // --- Phase 3: Model Profile, Watchlist & Live Ergonomics Editor ---
+
+    pub fn get_model_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
+        let guard = self.inner.lock().unwrap();
+        models::resolve_model_config(&guard.config, &guard.models, model_id)
+            .ok_or_else(|| format!("Model '{}' not found", model_id))
+    }
+
+    pub fn save_model_profile(
+        &self,
+        app: &AppHandle,
+        model_id: String,
+        mut profile: ModelConfig,
+    ) -> Result<(), String> {
+        if profile.presets.is_empty() {
+            return Err("Model must have at least one preset".to_string());
+        }
+        profile.display_name = profile.display_name.trim().to_string();
+        if profile.display_name.is_empty() {
+            profile.display_name = model_id.clone();
+        }
+        profile.lora_path = profile.lora_path.trim().to_string();
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.models.insert(model_id.clone(), profile.clone());
+            if guard.config.active.model == model_id
+                && !profile.presets.contains_key(&guard.config.active.preset)
+            {
+                if let Some(first_preset) = profile.presets.keys().next() {
+                    guard.config.active.preset = first_preset.clone();
+                }
+            }
+            guard.config.save_atomic(&self.paths.config_path)?;
+            let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
+            guard.last_status_note = Some(format!("Saved profile for {}", profile.display_name));
+        }
+
+        self.emit_state(app);
+        Ok(())
+    }
+
+    pub fn update_watchlist(
+        &self,
+        app: &AppHandle,
+        watchlist: Vec<String>,
+    ) -> Result<(), String> {
+        let mut cleaned: Vec<String> = Vec::new();
+        for item in watchlist {
+            let trimmed = item.trim();
+            if !trimmed.is_empty()
+                && !cleaned.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                cleaned.push(trimmed.to_string());
+            }
+        }
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.ergonomics.gpu_conflict_watchlist = cleaned;
+            guard.config.save_atomic(&self.paths.config_path)?;
+            guard.last_status_note = Some("Updated GPU conflict watchlist".to_string());
+        }
+
+        self.emit_state(app);
+        Ok(())
+    }
+
+    pub fn update_ergonomics(
+        &self,
+        app: &AppHandle,
+        idle_unload_minutes: u64,
+        global_hotkey: String,
+    ) -> Result<(), String> {
+        let new_hotkey = global_hotkey.trim().to_string();
+        let prev_hotkey = {
+            let guard = self.inner.lock().unwrap();
+            guard.config.ergonomics.global_hotkey.clone()
+        };
+
+        if new_hotkey != prev_hotkey {
+            if let Err(err) = crate::register_global_hotkey(app, &new_hotkey) {
+                // Roll back to previous working hotkey so user isn't left broken
+                let _ = crate::register_global_hotkey(app, &prev_hotkey);
+                return Err(format!("Invalid hotkey '{}': {}", new_hotkey, err));
+            }
+        }
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.ergonomics.idle_unload_minutes = idle_unload_minutes;
+            guard.config.ergonomics.global_hotkey = new_hotkey;
+            guard.config.save_atomic(&self.paths.config_path)?;
+            guard.last_status_note = Some("Updated hotkey & idle unload settings".to_string());
+        }
+
+        self.emit_state(app);
+        Ok(())
+    }
+
+    // --- Phase 3: Storage Manager ---
+
+    pub fn get_storage_overview(&self) -> StorageOverview {
+        let guard = self.inner.lock().unwrap();
+        storage::build_storage_overview(&self.paths, &guard.config, &guard.models)
+    }
+
+    pub async fn delete_model(
+        self: &Arc<Self>,
+        app: AppHandle,
+        model_id: String,
+    ) -> Result<u64, String> {
+        let _op = self.op_lock.lock().await;
+
+        let (need_stop, models_dir, shard_paths, display_name) = {
+            let guard = self.inner.lock().unwrap();
+            let model = guard
+                .models
+                .iter()
+                .find(|m| m.id == model_id)
+                .ok_or_else(|| format!("Model '{}' not found", model_id))?;
+
+            let active_running = guard.config.active.model == model_id
+                && matches!(
+                    guard.status,
+                    ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+                );
+            let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            let shard_paths: Vec<PathBuf> = model.shard_paths.iter().map(PathBuf::from).collect();
+            (
+                active_running,
+                models_dir,
+                shard_paths,
+                model.display_name.clone(),
+            )
+        };
+
+        if need_stop {
+            self.stop_internal().await;
+            let mut guard = self.inner.lock().unwrap();
+            guard.status = ServerStateKind::Sleeping;
+            guard.loading_started_ms = None;
+        }
+
+        let shard_keys: Vec<String> = shard_paths
+            .iter()
+            .map(|p| updates::canonical_key(p))
+            .collect();
+
+        let freed = tokio::task::spawn_blocking(move || {
+            storage::delete_model_files(&models_dir, &shard_paths)
+        })
+        .await
+        .map_err(|e| format!("Delete task panicked: {}", e))??;
+
+        // Prune deleted shards from persistent hash cache
+        if !shard_keys.is_empty() && self.paths.hash_cache_path.exists() {
+            let mut cache = FileHashCache::load(&self.paths.hash_cache_path);
+            let before = cache.entries.len();
+            for key in &shard_keys {
+                cache.entries.remove(key);
+            }
+            if cache.entries.len() != before {
+                let _ = cache.save(&self.paths.hash_cache_path);
+            }
+        }
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.config.models.remove(&model_id);
+            let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
+
+            if guard.config.active.model == model_id {
+                let next_pair = guard.models.first().map(|next| {
+                    (
+                        next.id.clone(),
+                        next.presets
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| "default".to_string()),
+                    )
+                });
+                if let Some((next_id, next_preset)) = next_pair {
+                    guard.config.active.model = next_id;
+                    guard.config.active.preset = next_preset;
+                } else {
+                    guard.config.active.model.clear();
+                    guard.config.active.preset.clear();
+                }
+            }
+
+            guard.config.save_atomic(&self.paths.config_path)?;
+            guard.last_status_note = Some(format!(
+                "Deleted {} ({:.1} GiB freed)",
+                display_name,
+                freed as f64 / (1024.0 * 1024.0 * 1024.0)
+            ));
+        }
+
+        self.emit_state(&app);
+        Ok(freed)
+    }
+
+    pub fn clear_kv_cache(&self, app: &AppHandle) -> ClearCacheResult {
+        let kv_dir = {
+            let guard = self.inner.lock().unwrap();
+            self.paths
+                .resolve_path(&guard.config.general.cache_dir)
+                .join("slots")
+        };
+
+        let result = storage::clear_directory_contents(&kv_dir);
+        let note = if result.skipped_locked > 0 {
+            format!(
+                "Cleared {} KV cache file(s) ({} locked/in-use skipped)",
+                result.deleted_files, result.skipped_locked
+            )
+        } else {
+            format!(
+                "Cleared {} KV cache file(s) ({:.1} MiB freed)",
+                result.deleted_files,
+                result.freed_bytes as f64 / (1024.0 * 1024.0)
+            )
+        };
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            guard.last_status_note = Some(note);
+        }
+        self.emit_state(app);
+        result
+    }
+}
+
+fn parse_slots_activity(val: &serde_json::Value) -> (bool, String) {
+    let Some(arr) = val.as_array() else {
+        return (false, String::new());
+    };
+
+    let mut is_generating = false;
+    let mut fp = String::new();
+
+    for slot in arr {
+        let processing = slot
+            .get("is_processing")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || slot
+                .get("state")
+                .and_then(|v| v.as_i64())
+                .map(|s| s != 0)
+                .unwrap_or(false);
+
+        if processing {
+            is_generating = true;
+        }
+
+        let id_task = slot
+            .get("id_task")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(-1);
+        let n_decoded = slot
+            .get("next_token")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|t| t.get("n_decoded"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let n_past = slot
+            .get("n_past")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+
+        fp.push_str(&format!("{}:{}:{};", id_task, n_decoded, n_past));
+    }
+
+    (is_generating, fp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn assemble_server_args_deduplicates_overrides_fallback_lora_and_api_key() {
+        let root = PathBuf::from(r"E:\AIAI");
+        let paths = PortablePaths::from_root(root.clone());
+        let mut cfg = AppConfig::default_for_root(&root);
+        cfg.network.host = "0.0.0.0".to_string();
+        cfg.network.lan_api_key = "aiai_0123456789abcdef0123456789abcdef".to_string();
+
+        let mut model = cfg.models.get("qwen4-heretic-v3").unwrap().clone();
+        model
+            .presets
+            .get_mut("direct")
+            .unwrap()
+            .lora_path = r"models\style.lora.gguf".to_string();
+
+        let args: Vec<String> =
+            assemble_server_args(&cfg, &model, "direct", true, &paths)
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+
+        // Fallback -c 16384 must override preset -c 32768 (only one -c present)
+        let c_indices: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| if a == "-c" { Some(i) } else { None })
+            .collect();
+        assert_eq!(c_indices.len(), 1, "-c should be deduplicated");
+        assert_eq!(args[c_indices[0] + 1], "16384");
+
+        // Fallback -ctk/-ctv q8_0 present
+        assert!(args.windows(2).any(|w| w == ["-ctk", "q8_0"]));
+        assert!(args.windows(2).any(|w| w == ["-ctv", "q8_0"]));
+
+        // LAN API key passed when host == 0.0.0.0
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--api-key", "aiai_0123456789abcdef0123456789abcdef"]));
+
+        // Relative lora_path resolved against portable_root
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--lora", r"E:\AIAI\models\style.lora.gguf"]));
+
+        // Boolean flag preserved
+        assert!(args.iter().any(|a| a == "--no-reasoning-preserve"));
+    }
+
+    #[test]
+    fn assemble_server_args_omits_api_key_in_local_mode() {
+        let root = PathBuf::from(r"E:\AIAI");
+        let paths = PortablePaths::from_root(root.clone());
+        let mut cfg = AppConfig::default_for_root(&root);
+        cfg.network.host = "127.0.0.1".to_string();
+        cfg.network.lan_api_key = "aiai_secret".to_string();
+
+        let model = cfg.models.get("qwen4-heretic-v3").unwrap();
+        let args: Vec<String> =
+            assemble_server_args(&cfg, model, "balanced", false, &paths)
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+
+        assert!(!args.iter().any(|a| a == "--api-key"));
+        assert!(args.windows(2).any(|w| w == ["-c", "32768"]));
+    }
+
+    #[test]
+    fn kv_cache_persistence_and_api_key_redaction_work() {
+        let root = PathBuf::from(r"E:\AIAI");
+        let paths = PortablePaths::from_root(root.clone());
+        let mut cfg = AppConfig::default_for_root(&root);
+        cfg.general.kv_cache_persistence = true;
+        cfg.network.host = "0.0.0.0".to_string();
+        cfg.network.lan_api_key = "aiai_supersecretkey1234567890abcdef".to_string();
+
+        let model = cfg.models.get("qwen4-heretic-v3").unwrap();
+        let raw_args = assemble_server_args(&cfg, model, "balanced", false, &paths);
+        let raw_strings: Vec<String> = raw_args
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(raw_strings
+            .windows(2)
+            .any(|w| w == ["--slot-save-path", r"E:\AIAI\cache\slots"]));
+
+        let redacted = redact_cli_args(&raw_args);
+        assert!(redacted
+            .windows(2)
+            .any(|w| w == ["--api-key", "<REDACTED>"]));
+        assert!(!redacted
+            .iter()
+            .any(|a| a.contains("aiai_supersecretkey1234567890abcdef")));
+    }
+}

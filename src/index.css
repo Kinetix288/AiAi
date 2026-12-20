@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --chassis-bg: #121316;
+  --well-bg: #0b0c0e;
+  --surface-bg: #1a1c21;
+  --border-subtle: #262930;
+  --border-hover: #343842;
+  --ink-primary: #f2f4f8;
+  --ink-secondary: #9aa1ae;
+  --ink-muted: #5c6370;
+  --accent-signal: #ff4d1a;
+  --led-ready: #2ed573;
+  --led-loading: #ffb020;
+  --led-generating: #38bdf8;
+  --led-fault: #ff3b30;
+  --led-sleeping: #646b7a;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background: var(--chassis-bg);
+  color: var(--ink-primary);
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  line-height: 1.5;
+}
+
+.font-mono {
+  font-family: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Machined anodized scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b0c0e;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2e37;
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4350;
+}

@@ -1,0 +1,337 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Database, HardDrive, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import type {
+  ClearCacheResult,
+  DiscoveredModel,
+  StorageOverview,
+} from "../types";
+
+interface StorageTabProps {
+  models: DiscoveredModel[];
+  activeModelId: string;
+  busy: boolean;
+  onSelectModel: (modelId: string) => void;
+  onEditModel: (modelId: string) => void;
+  onError: (msg: string) => void;
+  refreshSignal: number;
+}
+
+function formatGiB(bytes: number): string {
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+}
+
+function formatMiB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+export function StorageTab({
+  models,
+  activeModelId,
+  busy,
+  onSelectModel,
+  onEditModel,
+  onError,
+  refreshSignal,
+}: StorageTabProps) {
+  const [overview, setOverview] = useState<StorageOverview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [cacheNote, setCacheNote] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await invoke<StorageOverview>("get_storage_overview");
+      setOverview(data);
+    } catch (err) {
+      onError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [onError]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview, refreshSignal, models.length]);
+
+  async function handleDeleteModel(modelId: string) {
+    setBusyId(modelId);
+    try {
+      await invoke<number>("delete_model", { modelId });
+      setConfirmDeleteId(null);
+      await loadOverview();
+    } catch (err) {
+      onError(String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleClearKvCache() {
+    setBusyId("kv");
+    setCacheNote(null);
+    try {
+      const res = await invoke<ClearCacheResult>("clear_kv_cache");
+      const msg =
+        res.skipped_locked > 0
+          ? `Deleted ${res.deleted_files} file(s), freed ${formatMiB(
+              res.freed_bytes
+            )} (${res.skipped_locked} locked/in-use skipped).`
+          : `Deleted ${res.deleted_files} file(s), freed ${formatMiB(
+              res.freed_bytes
+            )}.`;
+      setCacheNote(msg);
+      await loadOverview();
+    } catch (err) {
+      onError(String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const usedBytes = overview
+    ? Math.max(0, overview.total_bytes - overview.free_bytes)
+    : 0;
+  const usedPct =
+    overview && overview.total_bytes > 0
+      ? Math.min(100, Math.max(0, (usedBytes / overview.total_bytes) * 100))
+      : 0;
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Drive Storage & KV Cache Top Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <section className="lg:col-span-7 bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-5">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-[#9AA1AE]" />
+              DRIVE {overview?.drive_label || "E:\\"} STORAGE
+            </h2>
+            <button
+              type="button"
+              onClick={loadOverview}
+              disabled={loading}
+              className="h-[34px] px-3 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          </div>
+
+          {overview ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5 font-mono tabular-nums">
+                <span className="text-[22px] font-bold text-[#F2F4F8]">
+                  {formatGiB(overview.free_bytes)}
+                  <span className="text-[14px] font-normal text-[#9AA1AE] ml-2">
+                    free
+                  </span>
+                </span>
+                <span className="text-[13px] text-[#9AA1AE]">
+                  {formatGiB(usedBytes)} / {formatGiB(overview.total_bytes)} used
+                </span>
+              </div>
+              <div className="h-2.5 rounded-[2px] bg-[#1A1C21] border border-[#262930] overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    usedPct > 90
+                      ? "bg-[#FF3B30]"
+                      : usedPct > 75
+                      ? "bg-[#FFB020]"
+                      : "bg-[#2ED573]"
+                  }`}
+                  style={{ width: `${usedPct}%` }}
+                />
+              </div>
+            </>
+          ) : (
+            <div className="text-[14px] text-[#5C6370]">
+              Scanning disk usage...
+            </div>
+          )}
+        </section>
+
+        <section className="lg:col-span-5 bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-5 flex flex-col justify-between gap-3">
+          <div>
+            <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#9AA1AE]" />
+              KV PROMPT CACHE (SLOTS)
+            </h2>
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2 font-mono tabular-nums">
+              <span className="text-[22px] font-bold text-[#F2F4F8]">
+                {overview ? formatMiB(overview.kv_cache_bytes) : "—"}
+              </span>
+              <span className="text-[13px] text-[#9AA1AE]">
+                {overview
+                  ? `${overview.kv_cache_files} file${
+                      overview.kv_cache_files === 1 ? "" : "s"
+                    }`
+                  : "—"}
+              </span>
+            </div>
+            {overview && overview.updates_cache_bytes > 0 && (
+              <div className="text-[12px] font-mono text-[#5C6370] mt-1">
+                Update archive cache: {formatMiB(overview.updates_cache_bytes)}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleClearKvCache}
+              disabled={busyId !== null || !overview}
+              className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-[#9AA1AE]" />
+              {busyId === "kv" ? "Clearing..." : "Clear KV Cache"}
+            </button>
+            {cacheNote && (
+              <span className="text-[12px] font-mono text-[#2ED573]">
+                {cacheNote}
+              </span>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Installed Models Rack */}
+      <section className="bg-[#1A1C21] border border-[#262930] rounded-[3px] p-6">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
+            INSTALLED MODELS ({models.length})
+          </h2>
+          <span className="text-[13px] text-[#9AA1AE]">
+            Click a model to activate, edit its profile, or remove it from disk
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-3">
+          {models.length === 0 ? (
+            <div className="bg-[#0B0C0E] border border-[#262930] rounded-[3px] p-6 text-[14px] text-[#5C6370]">
+              No models detected in E:\AIAI\models. Open the Import tab to
+              download a model from Hugging Face.
+            </div>
+          ) : (
+            models.map((m) => {
+              const isActive = m.id === activeModelId;
+              const storageItem = overview?.models.find(
+                (s) => s.model_id === m.id
+              );
+              const sizeBytes = storageItem?.size_bytes ?? m.total_bytes;
+
+              return (
+                <div
+                  key={m.id}
+                  className={`rounded-[3px] border p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                    isActive
+                      ? "bg-[#0B0C0E] border-[#FF4D1A]"
+                      : "bg-[#121316] border-[#262930] hover:border-[#343842]"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          isActive ? "bg-[#FF4D1A]" : "bg-[#343842]"
+                        }`}
+                      />
+                      <span className="text-[15px] font-semibold text-[#F2F4F8] truncate">
+                        {m.display_name}
+                      </span>
+                      {isActive && (
+                        <span className="px-2 py-0.5 rounded-[2px] text-[12px] font-mono font-semibold bg-[#FF4D1A]/15 text-[#FF4D1A] border border-[#FF4D1A]/40">
+                          ACTIVE
+                        </span>
+                      )}
+                      <span className="text-[14px] font-mono font-semibold text-[#F2F4F8] tabular-nums ml-auto">
+                        {sizeBytes > 0 ? formatGiB(sizeBytes) : "Missing"}
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 pl-5 flex flex-wrap items-center gap-3 text-[13px] font-mono text-[#9AA1AE]">
+                      <span>
+                        {m.expected_shards > 1
+                          ? `${m.shard_count}/${m.expected_shards} shards`
+                          : "Single GGUF"}
+                      </span>
+                      <span className="text-[#5C6370]">·</span>
+                      <span>
+                        Presets: {m.presets.join(", ")}
+                      </span>
+                    </div>
+
+                    <div className="mt-1 pl-5 text-[12px] font-mono text-[#5C6370] truncate">
+                      {storageItem?.target_path || m.model_path}
+                    </div>
+                  </div>
+
+                  {/* Row Actions */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!isActive && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectModel(m.id)}
+                        disabled={busy || busyId !== null}
+                        className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#343842] hover:border-[#FF4D1A] text-[13px] font-semibold text-[#F2F4F8] cursor-pointer disabled:opacity-50"
+                      >
+                        Select
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onEditModel(m.id)}
+                      disabled={busy || busyId !== null}
+                      className="h-[38px] px-4 rounded-[3px] bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-[#9AA1AE]" />
+                      Edit Profile
+                    </button>
+
+                    {confirmDeleteId === m.id ? (
+                      <div className="flex items-center gap-1.5 pl-1">
+                        <span className="text-[13px] text-[#FF6B63] font-medium">
+                          {isActive ? "Stop & delete?" : "Delete?"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteModel(m.id)}
+                          disabled={busyId !== null}
+                          className="h-[38px] px-3.5 rounded-[3px] bg-[#FF3B30] hover:bg-[#FF5247] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {busyId === m.id ? "Deleting..." : "Confirm"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="h-[38px] px-3 rounded-[3px] bg-[#1A1C21] border border-[#262930] text-[13px] text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(m.id)}
+                        disabled={busy || busyId !== null}
+                        className="h-[38px] px-3.5 rounded-[3px] bg-[#FF3B30]/12 border border-[#FF3B30]/40 hover:bg-[#FF3B30]/22 text-[13px] font-medium text-[#FF6B63] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
