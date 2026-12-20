@@ -38,15 +38,18 @@ pub async fn health_check(app: AppHandle, mgr: State<'_, Arc<ServerManager>>, sa
     let paths = &mgr.paths;
     let snapshot = mgr.snapshot(&app);
     let mut rows = Vec::new();
-    for folder in ["models", "logs", "cache", "llama-cpp-rocm"] {
+    for folder in ["logs", "cache", "llama-cpp-rocm"] {
         let path = paths.root.join(folder);
         let valid = path.is_dir() && paths.check_write(&path).is_ok();
         rows.push((if valid {"pass"} else {"fail"}, format!("Portable directory · {folder}")));
     }
+    let models_dir = paths.resolve_path(&cfg.general.models_dir);
+    let models_valid = models_dir.is_dir() && paths.check_models_dir(&models_dir, &cfg).is_ok();
+    rows.push((if models_valid {"pass"} else {"fail"}, "Model storage directory · models".into()));
     match win32_process::get_disk_space(&paths.root) {
         Ok(info) => {
             let gb = info.free_bytes as f64 / 1073741824.;
-            rows.push((if gb < 10. {"warn"} else {"pass"}, format!("Drive E · {gb:.1} GiB free")));
+            rows.push((if gb < 10. {"warn"} else {"pass"}, format!("Install drive · {gb:.1} GiB free")));
         }
         Err(_) => rows.push(("warn", "Free space unknown".into())),
     }
