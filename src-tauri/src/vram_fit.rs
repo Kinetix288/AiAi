@@ -347,4 +347,19 @@ mod tests {
         let (new_ctx, _, _, _, _) = parse_args_for_estimate(&args);
         assert_eq!(new_ctx, 16384);
     }
+
+    #[test]
+    fn mmproj_increases_vision_and_partial_ngl_scales_weights() {
+        let base = estimate_vram(16 * GIB, 0, 16384, 99, "q8_0", "q8_0", DEFAULT_VRAM_CEILING_MB);
+        let with_mmproj = estimate_vram(16 * GIB, GIB, 16384, 99, "q8_0", "q8_0", DEFAULT_VRAM_CEILING_MB);
+        assert_eq!(base.mmproj_mb, 0.0);
+        assert!((with_mmproj.mmproj_mb - 1024.0).abs() < 0.01);
+        assert!((with_mmproj.total_mb - (base.total_mb + 1024.0)).abs() < 0.01);
+
+        let half_offload = estimate_vram(16 * GIB, 0, 16384, 32, "q8_0", "q8_0", DEFAULT_VRAM_CEILING_MB);
+        assert!(half_offload.weights_mb < base.weights_mb);
+        assert!((half_offload.weights_mb - base.weights_mb * 0.5).abs() < 0.01);
+        let cpu_only = estimate_vram(16 * GIB, 0, 16384, 0, "q8_0", "q8_0", DEFAULT_VRAM_CEILING_MB);
+        assert_eq!(cpu_only.weights_mb, 0.0);
+    }
 }
