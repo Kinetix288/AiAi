@@ -86,9 +86,26 @@ pub fn collect_gguf_files(root: &Path) -> Vec<(PathBuf, u64)> {
     out
 }
 
+/// Strips redundant trailing path separators while preserving drive roots (e.g. `E:\`).
+pub fn normalize_target_dir(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.len() <= 3 {
+        return PathBuf::from(trimmed);
+    }
+    let cleaned = trimmed.trim_end_matches(['\\', '/']);
+    if cleaned.len() == 2 && cleaned.ends_with(':') {
+        PathBuf::from(format!("{cleaned}\\"))
+    } else {
+        PathBuf::from(cleaned)
+    }
+}
+
 fn paths_overlap(a: &Path, b: &Path) -> bool {
-    let ka = PortablePaths::normalized_key(a);
-    let kb = PortablePaths::normalized_key(b);
+    let na = normalize_target_dir(a);
+    let nb = normalize_target_dir(b);
+    let ka = PortablePaths::normalized_key(&na);
+    let kb = PortablePaths::normalized_key(&nb);
     ka == kb
         || ka.starts_with(&format!("{kb}\\"))
         || kb.starts_with(&format!("{ka}\\"))
@@ -103,9 +120,10 @@ pub fn preview_migration_with_free_space(
     target_dir: &Path,
     target_free_bytes: u64,
 ) -> Result<MigrationPreview, String> {
-    paths.check_models_dir(target_dir, cfg)?;
-    let current_dir = paths.resolve_path(&cfg.general.models_dir);
-    if paths_overlap(&current_dir, target_dir) {
+    let target_dir = normalize_target_dir(target_dir);
+    paths.check_models_dir(&target_dir, cfg)?;
+    let current_dir = normalize_target_dir(&paths.resolve_path(&cfg.general.models_dir));
+    if paths_overlap(&current_dir, &target_dir) {
         return Err("Target directory must not equal or overlap the current models directory".into());
     }
 
@@ -164,6 +182,19 @@ pub fn copy_and_verify_file(
         "{}.migrate.part",
         dst.file_name().unwrap_or_default().to_string_lossy()
     ));
+    // Remove any stale .migrate.part left behind by a prior interrupted copy
+    if part.exists() {
+        let _ = fs::remove_file(&part);
+    }
+    // Fail early if an existing destination file is read-only rather than doing a full copy first
+    if let Ok(meta) = fs::metadata(dst) {
+        if meta.permissions().readonly() {
+            return Err(format!(
+                "Destination file is read-only and cannot be overwritten: {}",
+                dst.display()
+            ));
+        }
+    }
     let mut reader =
         File::open(src).map_err(|e| format!("Failed opening {}: {}", src.display(), e))?;
     let mut writer =
@@ -237,13 +268,14 @@ pub fn execute_migration(
     mut on_progress: impl FnMut(MigrationProgress),
 ) -> Result<AppConfig, String> {
     let preview = preview_migration(paths, cfg, target_dir)?;
+    let target_dir = normalize_target_dir(target_dir);
     if copy_files && !preview.has_enough_space {
         return Err("Insufficient free disk space on target drive for model migration".into());
     }
-    fs::create_dir_all(target_dir)
+    fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed creating target directory {}: {}", target_dir.display(), e))?;
 
-    let current_dir = paths.resolve_path(&cfg.general.models_dir);
+    let current_dir = normalize_target_dir(&paths.resolve_path(&cfg.general.models_dir));
     let files = if copy_files {
         collect_gguf_files(&current_dir)
     } else {
@@ -325,7 +357,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("aiai_mig_{}_{}", name, nanos));
+        let dir = PathBuf::from(r"E:\Temp\aiai-loop-test").join(format!("mig_{}_{}", name, nanos));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -412,6 +444,54 @@ mod tests {
             .model_path
             .starts_with(&target.to_string_lossy().into_owned()));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn handles_spaces_unicode_trailing_slash_stale_part_and_readonly_dst() {
+        let base = temp_dir("edge");
+        let root = base.join("app");
+        let models = root.join("models");
+        let target_raw = base.join("Môdels Folder (日本語)\\");
+        let target_clean = normalize_target_dir(&target_raw);
+        fs::create_dir_all(&models).unwrap();
+        fs::create_dir_all(&target_clean).unwrap();
+
+        fs::write(models.join("demo.gguf"), b"fresh-verified-bytes").unwrap();
+        // Stale partial file from prior interrupted run
+        fs::write(target_clean.join("demo.gguf.migrate.part"), b"stale-junk").unwrap();
+
+        let paths = PortablePaths::from_root(root.clone());
+        let cfg = AppConfig::default_for_root(&root);
+        let cancel = AtomicBool::new(false);
+
+        let updated = execute_migration(&paths, &cfg, &target_raw, true, &cancel, |_| {}).unwrap();
+        assert_eq!(updated.general.models_dir, target_clean.to_string_lossy());
+        assert_eq!(
+            fs::read(target_clean.join("demo.gguf")).unwrap(),
+            b"fresh-verified-bytes"
+        );
+        assert!(!target_clean.join("demo.gguf.migrate.part").exists());
+
+        // Read-only destination file fails safely without losing source or leaving .migrate.part
+        let ro_target = base.join("ro_target");
+        fs::create_dir_all(&ro_target).unwrap();
+        let ro_file = ro_target.join("demo.gguf");
+        fs::write(&ro_file, b"existing-ro").unwrap();
+        let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro_file, perms).unwrap();
+
+        let err = execute_migration(&paths, &cfg, &ro_target, true, &cancel, |_| {}).unwrap_err();
+        assert!(err.contains("read-only"), "unexpected err: {err}");
+        assert!(models.join("demo.gguf").exists());
+        assert!(!ro_target.join("demo.gguf.migrate.part").exists());
+
+        // Clear readonly before cleanup
+        let mut rw = fs::metadata(&ro_file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        rw.set_readonly(false);
+        let _ = fs::set_permissions(&ro_file, rw);
         let _ = fs::remove_dir_all(&base);
     }
 }
