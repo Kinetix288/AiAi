@@ -1,17 +1,34 @@
 # AIAI Launcher
 
-## Current State & Resume Pointer
+## v0.2.0 verification — 2026-12-21
 
-- **Active branch**: `chore/nsis-v0.2.0-verify` (Phase E, branched from `main` after Phase D merge)
-- **Working tree**: Starting Phase E (`E:\AIAI\aiai-launcher.exe` SHA-256 verified unchanged: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`)
-- **Current phase & exact next unchecked step**: Phase D (`feat/updates-hardening`) verified & merging → Start **Phase E (`chore/nsis-v0.2.0-verify`)**: build `AIAI Launcher_0.2.0_x64-setup.exe` (`npx.cmd tauri build --bundles nsis`), run 5 isolated smoke tests under `E:\Temp\aiai-loop-test\` (fresh install, marker consumption, simulated `0.1.0 → 0.2.0` upgrade preserving preferences/models, `< 10 GiB` guard logic check, non-destructive uninstall), record byte size & SHA-256, merge to `main`.
-- **Last passing verification**:
-  - `npx.cmd tsc --noEmit`: 0 errors
-  - `npm.cmd run build`: 0 warnings
-  - `cargo test --manifest-path src-tauri\Cargo.toml`: **81 passed, 0 failed, 0 ignored, 0 warnings**
-- **Active blockers**: None.
+Recovered 8cedd9a and b82b51c from E:\workspace\release020\repo. Phase E passed locally. Phase F documentation covers installation, migration, GGUF estimates, updates and draft releases. Keep the v0.2.0 tag on hold. No live deployment.
 
-## Current Status
+- Rust passed 81/81 offline with no ignored tests, including the junction escape check. See E:\workspace\release020\verify.log.
+- All five installer checks used E:\Temp\aiai-loop-test. The existing x64 0.2.0 candidate matched SHA-256 3F19637F79EEFE94FCBEA8FE46CC92C2D1FB88BEF91179B02046F5C5779FF6CA. Its exact build commit remains unproven.
+- Fresh silent setup with /NS wrote the separate models folder to the marker. Two dormant starts used the isolated app root. The first consumed the marker and the second retained the path and identical config digest.
+- Reinstall over a simulated 0.1.0 layout restored the 0.2.0 executable without recreating the marker. Silent uninstall removed the executable. Both operations preserved the edited preferences, profile and model path (TOML SHA-256 A8882B72788AF73D8F71C54EB98C9492E0F798D80A7BAD88EB51DDD48D84C3D5) and fixture model (8070DEB1BBCDDD39B5C25FB02AA99755DC84158E154709F69C0DC6D60DB34042).
+- An isolated NSIS harness exercised the wizard hooks with simulated free space. At 9 GiB, No kept the page open and Yes advanced. At 10 GiB it advanced without a prompt. No physical low-space volume was used.
+
+## Earlier verification checkpoint (superseded)
+
+- **Release hold** — Phase E remains open on `chore/nsis-v0.2.0-verify`. GitHub main and the original clean checkout were at `a294360`. Work continued in `E:\workspace\release020\repo` because the original checkout is outside the writable roots.
+- **Next step** — Use a session with write access to `E:\Temp\aiai-loop-test\`. Creating that folder returned Access Denied. No installer or installed launcher was executed. Keep the tag on hold.
+- **Existing candidate** — `E:\Antigravity\aiai-launcher\src-tauri\target\release\bundle\nsis\AIAI Launcher_0.2.0_x64-setup.exe`, 2,875,272 bytes, SHA-256 `3F19637F79EEFE94FCBEA8FE46CC92C2D1FB88BEF91179B02046F5C5779FF6CA`. File and product version 0.2.0. Generated NSIS script references the checkout's release EXE. Both EXEs were written at 23:41:13 CET after the 23:38:15 commit. This supports attribution to a294360 but does not prove it. Recheck the digest before testing.
+- **Pending smoke tests (0/5 run)** — Keep installer, app, temp, models and evidence under the required test root. Record evidence before cleanup.
+  1. Fresh install to a new app folder with separate custom model storage. Verify the marker contents before launch.
+  2. Launch with the isolated app root. Verify marker removal and persisted models_dir on restart.
+  3. Upgrade a simulated 0.1.0 layout. Compare saved preferences, profiles, model path and model digest before and after.
+  4. Check the wizard below 10 GiB. Source predicts No stays on the page and Yes continues. Exactly 10 GiB passes. Silent mode skips this page.
+  5. Uninstall the isolated app. Check that the model digest and config survive.
+- **Protected live EXE** — SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1` unchanged at preflight.
+- **Verification before documentation** — TypeScript and Vite passed with zero warnings. On a294360, Cargo passed 76/81. Four migration fixtures failed creating the fixed E: test directory. Switched only the unit-test helper to `std::env::temp_dir()` with TEMP/TMP/TMPDIR under `E:\workspace\release020\tmp`. Rerun passed 80/81 with no warnings. Windows denied `mklink /J` in `paths.rs:303` before the junction assertions. Rerun the full suite with junction creation allowed. No assertion was disabled.
+- **Resume order** — Complete the five smoke tests and 81/81 unit tests before merging Phase E. Review the prepared documentation, refresh this pointer, repeat final checks on main and push main only. No release tag.
+- **Documentation and audit prepared on the verification branch** — README covers GGUF/EST, relocation and overwrite behavior, wizard vs silent setup, notifications, CI and draft releases. No TODO/FIXME, runtime console debugging, unused TypeScript locals/parameters or Rust compiler warnings found. Direct Rust dependencies have source references. Old 0.1.0 examples in updates.rs are comparison tests. Historical records and dependency versions are intentional.
+- **Path findings** — `paths.rs:40` selects the live folder in debug builds unless AIAI_ROOT is set. `scripts/Deploy-Phase6.ps1:4` targets it explicitly. Do not run these against the live install. Replace fixed display paths in `src/App.tsx:1132`, `src/components/BenchmarkMatrix.tsx:45` and `src/components/StorageTab.tsx:258` with configured paths in a future UI build. The release workflow example uses a fixed install path and lacks the PowerShell call operator. Other matches include fixtures, comments and historical docs.
+- **Final local checkpoint** — TypeScript and Vite passed again, zero warnings. Cargo 80 passed, 1 blocked failure, 0 ignored, 0 warnings. Both marker unit tests passed. These do not exercise setup. Logs in `E:\workspace\release020\cargo1.log`, `cargo2.log`, `cargo3.log`. Candidate and live SHA-256 values rechecked unchanged. No merge, push or tag. Resume from the writable verification branch, which includes the fixture change in `8cedd9a` and the documentation checkpoint. The original checkout remains at a294360.
+
+## Earlier status
 
 **Autonomous improvement loop (Phases 1–3) complete on `main`.** `E:\AIAI` and `E:\AIAI\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`) remained untouched.
 
@@ -106,6 +123,6 @@
 
 The cloud runner cannot reach the user's Windows E: drive. Installed binary hash, native WebView2 tray memory, C: filesystem activity, real ROCm inference and live downloads are not verified. Only launcher-owned benchmark generation can be cancelled in-app. External clients must cancel their own requests.
 
-## Next Exact Step
+## Historical Phase 6 next step (superseded)
 
 `main` is up to date with Phase 6, all 11 audit fixes, Proportional Window Scaling, VRAM & Context-Fit Guardrail, and the verified Custom NSIS Installer (`47AFD1F7139BF72F82897742999A51818DB51164E30EE92B82F4B489552EDF79`). Run remaining manual GUI/hardware checks on `E:\AIAI\aiai-launcher.exe` when convenient.
