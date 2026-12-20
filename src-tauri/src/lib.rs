@@ -19,6 +19,7 @@ pub mod storage;
 pub mod telemetry;
 pub mod tray;
 pub mod updates;
+pub mod vram_fit;
 pub mod win32_process;
 pub mod window;
 
@@ -429,6 +430,8 @@ pub fn run(
             get_model_profile,
             save_model_profile,
             preview_command,
+            estimate_vram_fit,
+            fit_context_to_vram_cmd,
             preferences,
             window::apply_window_scale,
             local_model,
@@ -736,4 +739,134 @@ fn export_benchmarks(app: AppHandle, mgr: State<'_, Arc<ServerManager>>,
 #[tauri::command]
 fn edit_queue(app: AppHandle, mgr: State<'_, Arc<ServerManager>>, action: String, id: u64) -> Result<(), String> {
     mgr.edit_queue(&app, &action, id)
+}
+
+#[tauri::command]
+fn estimate_vram_fit(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    model_id: Option<String>,
+    profile: Option<ModelConfig>,
+    preset: Option<String>,
+) -> Result<vram_fit::VramEstimate, String> {
+    let cfg = mgr.config_clone();
+    let target_id = model_id.unwrap_or_else(|| cfg.active.model.clone());
+    let model = match profile {
+        Some(p) => p,
+        None => mgr.get_model_profile(&target_id)?,
+    };
+    let target_preset = preset.unwrap_or_else(|| cfg.active.preset.clone());
+    let args: Vec<String> = server::assemble_server_args(
+        &cfg,
+        &model,
+        &target_preset,
+        false,
+        &mgr.paths,
+    )
+    .into_iter()
+    .map(|s| s.to_string_lossy().into_owned())
+    .collect();
+
+    let (ctx, ngl, ctk, ctv, mmproj_opt) = vram_fit::parse_args_for_estimate(&args);
+    let snap = mgr.snapshot(&app);
+    let model_bytes = snap
+        .models
+        .iter()
+        .find(|m| m.id == target_id)
+        .map(|m| m.total_bytes)
+        .unwrap_or_else(|| {
+            let p = mgr.paths.resolve_path(&model.model_path);
+            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+        });
+    let mmproj_bytes = vram_fit::mmproj_file_bytes(mmproj_opt.as_deref());
+    let ceiling_mb = dxgi::query_amd_vram()
+        .map(|v| {
+            let bytes = if v.dedicated_bytes > 0 {
+                v.dedicated_bytes
+            } else {
+                v.budget_bytes
+            };
+            bytes as f64 / (1024.0 * 1024.0)
+        })
+        .filter(|&mb| mb > 0.0)
+        .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
+
+    Ok(vram_fit::estimate_vram(
+        model_bytes,
+        mmproj_bytes,
+        ctx,
+        ngl,
+        &ctk,
+        &ctv,
+        ceiling_mb,
+    ))
+}
+
+#[tauri::command]
+fn fit_context_to_vram_cmd(
+    app: AppHandle,
+    mgr: State<'_, Arc<ServerManager>>,
+    model_id: Option<String>,
+    preset: Option<String>,
+) -> Result<u32, String> {
+    let cfg = mgr.config_clone();
+    let target_id = model_id.unwrap_or_else(|| cfg.active.model.clone());
+    let target_preset = preset.unwrap_or_else(|| cfg.active.preset.clone());
+    let mut model = mgr.get_model_profile(&target_id)?;
+
+    let args: Vec<String> = server::assemble_server_args(
+        &cfg,
+        &model,
+        &target_preset,
+        false,
+        &mgr.paths,
+    )
+    .into_iter()
+    .map(|s| s.to_string_lossy().into_owned())
+    .collect();
+    let (_ctx, ngl, ctk, ctv, mmproj_opt) = vram_fit::parse_args_for_estimate(&args);
+
+    let snap = mgr.snapshot(&app);
+    let model_bytes = snap
+        .models
+        .iter()
+        .find(|m| m.id == target_id)
+        .map(|m| m.total_bytes)
+        .unwrap_or_else(|| {
+            let p = mgr.paths.resolve_path(&model.model_path);
+            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+        });
+    let mmproj_bytes = vram_fit::mmproj_file_bytes(mmproj_opt.as_deref());
+    let ceiling_mb = dxgi::query_amd_vram()
+        .map(|v| {
+            let bytes = if v.dedicated_bytes > 0 {
+                v.dedicated_bytes
+            } else {
+                v.budget_bytes
+            };
+            bytes as f64 / (1024.0 * 1024.0)
+        })
+        .filter(|&mb| mb > 0.0)
+        .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
+
+    let safe_ctx = vram_fit::fit_context_to_vram(
+        model_bytes,
+        mmproj_bytes,
+        ngl,
+        &ctk,
+        &ctv,
+        ceiling_mb,
+    )
+    .ok_or_else(|| {
+        "Context reduction alone isn't enough at this offload level. Try reducing -ngl, switching KV cache to q8_0/q4_0, or choosing a smaller quant."
+            .to_string()
+    })?;
+
+    if let Some(p) = model.presets.get_mut(&target_preset) {
+        vram_fit::set_context_arg(&mut p.args, safe_ctx);
+    } else {
+        vram_fit::set_context_arg(&mut model.base_args, safe_ctx);
+    }
+    mgr.save_model_profile(&app, target_id, model)?;
+    Ok(safe_ctx)
 }

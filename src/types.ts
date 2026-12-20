@@ -110,6 +110,25 @@ export interface LogTailChunk {
 
 export type VramFit = "comfortable" | "tight" | "needs_mmap";
 
+export type VramFitStatus = "fit" | "tight" | "overflow";
+
+export interface VramEstimate {
+  weights_mb: number;
+  mmproj_mb: number;
+  kv_cache_mb: number;
+  overhead_mb: number;
+  total_mb: number;
+  ceiling_mb: number;
+  headroom_mb: number;
+  status: VramFitStatus;
+  context_size: number;
+  ngl: number;
+  ctk: string;
+  ctv: string;
+  recommended_context: number | null;
+  advice: string | null;
+}
+
 export interface HfShardFile {
   path: string;
   filename: string;

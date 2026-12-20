@@ -2,16 +2,16 @@
 
 ## Current Status
 
-**Proportional Window Scaling complete on branch `feat/proportional-window-scaling`** (branched from pushed `fix/phase6-audit`). `main` and `phase6/preflight` remain untouched.
+**VRAM & Context-Fit Guardrail complete on branch `feat/vram-context-guardrail`** (branched from pushed `feat/proportional-window-scaling`). `main` and `phase6/preflight` remain untouched.
 
 - `npx.cmd tsc --noEmit`: passed (0 errors)
 - `npm.cmd run build`: passed (0 warnings)
-- `cargo test --manifest-path src-tauri\Cargo.toml`: **58 passed, 0 failed, 0 ignored, 0 warnings**
+- `cargo test --manifest-path src-tauri\Cargo.toml`: **62 passed, 0 failed, 0 ignored, 0 warnings**
 - `npx.cmd tauri build --no-bundle`: **built cleanly with 0 warnings**
 - Release executable: `E:\Antigravity\aiai-launcher\src-tauri\target\release\aiai-launcher.exe`
-- Release SHA-256: `BB4FF0EB0B04E62A3161B29F27B2C295E3B335E15CED2CFEA2EDB6E3C770201E`
+- Release SHA-256: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`
 
-Previous baseline: Phase 6 audit loop complete on `fix/phase6-audit` (SHA-256 `F9FED96F33BCECE869E5EA7F0B6A1C60F6D8FA23922C0C192EBDBDBB32EFA221`).
+Previous baseline: Proportional Window Scaling complete on `feat/proportional-window-scaling` (SHA-256 `BB4FF0EB0B04E62A3161B29F27B2C295E3B335E15CED2CFEA2EDB6E3C770201E`).
 
 [Windows run 50572601513](https://github.com/Kinetix288/AiAi/actions/runs/50572601513) passed npx.cmd tsc --noEmit, npm.cmd run build, cargo test --manifest-path src-tauri\Cargo.toml (42 passed, 0 failed), and npx.cmd tauri build --no-bundle. Zero warnings in both final job logs. Edge with mocked Tauri measured zero horizontal overflow on all five tabs at 1040×700 and 100%, 110%, 125%.
 
@@ -45,6 +45,7 @@ Previous baseline: Phase 6 audit loop complete on `fix/phase6-audit` (SHA-256 `F
 - 2026-12-20 19:35 CET — Audit Low #9 fixed on fix/phase6-audit. Files: telemetry.rs server.rs src/App.tsx, PROGRESS_DIARY.md. `npx.cmd tsc --noEmit` and `cargo test` passed (55 passed, 0 failed, 0 warnings).
 - 2026-12-20 19:39 CET — Audit Low #10 & #11 fixed on fix/phase6-audit (`e2422b4`). Files: win32_process.rs hf_importer.rs server.rs, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (55 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 - 2026-12-20 21:14 CET — Proportional Window Scaling implemented on `feat/proportional-window-scaling`. Files: window.rs lib.rs src/components/Preferences.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (58 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
+- 2026-12-20 22:27 CET — VRAM & Context-Fit Guardrail implemented on `feat/vram-context-guardrail`. Files: vram_fit.rs lib.rs src/types.ts src/components/VramFitBar.tsx src/components/ModelProfileModal.tsx src/App.tsx, PROGRESS_DIARY.md. Full verification passed: `tsc --noEmit`, `npm.cmd run build`, `cargo test` (62 passed, 0 failed, 0 warnings), `npx.cmd tauri build --no-bundle` (0 warnings).
 
 ## Decisions & Gotchas
 
@@ -74,6 +75,7 @@ Previous baseline: Phase 6 audit loop complete on `fix/phase6-audit` (SHA-256 `F
 - Audit Low #9 (telemetry lifecycle gating): `telemetry::poll_live_telemetry` re-checks `still_active()` (run identity + Ready/Generating status) after DXGI and before `/metrics`. `src/App.tsx` gates telemetry and log polling on `document.visibilityState` (`docVisible`) and reads logs once during sleep/error instead of polling every 1.5s.
 - Audit Low #10 & #11 (browser fallback boundary & stale code): `win32_process::open_web_ui` validates `E:\AIAI\cache\browser` in `app_mode` and returns an error instead of silently falling back to the C: default browser profile when Chromium is missing; shell fallback is explicitly scoped to `app_mode = false`. Removed unread `RunningProcess.logs` clone in `server.rs` and stale downloader comment/`#[allow(clippy::too_many_arguments)]` on `hf_importer::authenticated`. Retained `PortablePaths::resolve`/`default_root` until external callers are checked.
 - Proportional Window Scaling: Single source of truth in `window.rs` (`BASE_WIDTH = 1340`, `BASE_HEIGHT = 860`, `BASE_MIN_WIDTH = 1040`, `BASE_MIN_HEIGHT = 700`). `compute_scaled_window_bounds` scales target and min sizes proportionally, clamps to the monitor's logical work area (accounting for taskbar and DPI), and nudges windows back inside all four edges without auto-maximizing. `Bounds.scale` (`#[serde(default)]`) tracks the last applied scale in `window_state.json` so manual resizes/drags are preserved. `apply_window_scale` runs on scale button clicks in `Preferences.tsx` and on `save`/`restore` when scale changes; CSS `zoom` on `:root` scales the entire UI uniformly.
+- VRAM & Context-Fit Guardrail: Unified Rust estimator in `vram_fit.rs` (`DEFAULT_VRAM_CEILING_MB = 20480`, `ROCM_OVERHEAD_MB = 1280`, `FIT_THRESHOLD_RATIO = 0.85`). Estimates weights (scaled by `-ngl`), optional `mmproj`, KV cache (K/V quant factors across `f16`/`q8_0`/`q4_0`), and ROCm overhead against live DXGI GPU ceiling. `fit_context_to_vram` snaps to the highest safe tier (`4096`–`131072`) or surfaces clear advice when even `4096` overflows. Exposed via `estimate_vram_fit` and `fit_context_to_vram_cmd`, integrated into `VramFitBar.tsx`, `ModelProfileModal.tsx` (live draft update), and `CONSOLE` (with non-blocking overflow banner offering Fit Context & Launch or Launch Anyway).
 
 ## Known Issues / Broken State
 
@@ -81,4 +83,4 @@ The cloud runner cannot reach the user's Windows E: drive. Installed binary hash
 
 ## Next Exact Step
 
-Review `feat/proportional-window-scaling`, quit any running launcher from the tray, back up `E:\AIAI\aiai-launcher.exe`, deploy `E:\Antigravity\aiai-launcher\src-tauri\target\release\aiai-launcher.exe` (SHA-256 `BB4FF0EB0B04E62A3161B29F27B2C295E3B335E15CED2CFEA2EDB6E3C770201E`), and verify UI scale transitions (100% ↔ 110% ↔ 125%) alongside the native Windows checks in `AUDIT_NOTES.md`.
+Review `feat/vram-context-guardrail`, quit any running launcher from the tray, back up `E:\AIAI\aiai-launcher.exe`, deploy `E:\Antigravity\aiai-launcher\src-tauri\target\release\aiai-launcher.exe` (SHA-256 `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`), and verify VRAM fit bar, Fit Context to VRAM, and overflow banner behavior alongside the native Windows checks in `AUDIT_NOTES.md`.

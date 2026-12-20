@@ -36,6 +36,7 @@ import { ModelProfileModal } from "./components/ModelProfileModal";
 import { Sparkline } from "./components/Sparkline";
 import { StorageTab } from "./components/StorageTab";
 import { TitleBar } from "./components/TitleBar";
+import { VramFitBar } from "./components/VramFitBar";
 import { VramMeter } from "./components/VramMeter";
 import type {
   DefenderCheckResult,
@@ -44,6 +45,7 @@ import type {
   ServerSnapshot,
   StartupMode,
   TelemetrySnapshot,
+  VramEstimate,
 } from "./types";
 
 type TabId = "console" | "models" | "import" | "logs" | "config";
@@ -112,6 +114,32 @@ export default function App() {
   const [logContent, setLogContent] = useState("");
   const [logPath, setLogPath] = useState("");
   const logOffsetRef = useRef<number>(0);
+
+  // VRAM & Context-Fit guardrail state
+  const [vramEstimate, setVramEstimate] = useState<VramEstimate | null>(null);
+  const [overflowDismissed, setOverflowDismissed] = useState(false);
+
+  useEffect(() => {
+    if (!snap?.active_model_id) {
+      setVramEstimate(null);
+      return;
+    }
+    let active = true;
+    invoke<VramEstimate>("estimate_vram_fit", {
+      modelId: snap.active_model_id,
+      preset: snap.active_preset,
+    })
+      .then((res) => {
+        if (active) setVramEstimate(res);
+      })
+      .catch(() => {
+        if (active) setVramEstimate(null);
+      });
+    setOverflowDismissed(false);
+    return () => {
+      active = false;
+    };
+  }, [snap?.active_model_id, snap?.active_preset, snap?.models]);
 
   useEffect(() => {
     let active = true;
@@ -750,6 +778,71 @@ export default function App() {
 
             {/* Bay 2: 20-Segment RX 7900 XT VRAM LED Meter */}
             <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
+
+            {/* Pre-launch VRAM & Context-Fit Guardrail */}
+            {vramEstimate && (
+              <VramFitBar
+                compact
+                estimate={vramEstimate}
+                onFitContext={() =>
+                  runAction("fit-ctx", async () => {
+                    await invoke("fit_context_to_vram_cmd", {
+                      modelId: snap.active_model_id,
+                      preset: snap.active_preset,
+                    });
+                    const updated = await invoke<VramEstimate>("estimate_vram_fit", {
+                      modelId: snap.active_model_id,
+                      preset: snap.active_preset,
+                    });
+                    setVramEstimate(updated);
+                  })
+                }
+              />
+            )}
+
+            {vramEstimate?.status === "overflow" &&
+              (snap.status === "sleeping" || snap.status === "error") &&
+              !overflowDismissed && (
+                <div className="rounded-lg bg-[#FF3B30]/10 border border-[#FF3B30]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-[13px] text-[#FF9B95]">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-[#FF6B63]" />
+                    <span>
+                      Selected preset is estimated to exceed your GPU VRAM ceiling.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {vramEstimate.recommended_context !== null && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || snap.rocm_updating}
+                        onClick={() =>
+                          runAction("fit-launch", async () => {
+                            await invoke("fit_context_to_vram_cmd", {
+                              modelId: snap.active_model_id,
+                              preset: snap.active_preset,
+                            });
+                            await invoke("start_server");
+                          })
+                        }
+                        className="h-[32px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Fit Context &amp; Launch
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAction !== null || snap.rocm_updating}
+                      onClick={() => {
+                        setOverflowDismissed(true);
+                        runAction("launch-anyway", () => invoke("start_server"));
+                      }}
+                      className="h-[32px] px-3 rounded-md bg-[#121316] border border-[#343842] hover:border-[#5C6370] text-[#F2F4F8] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      Launch Anyway
+                    </button>
+                  </div>
+                </div>
+              )}
 
             {/* Bay 3: Live Telemetry + Speed Test & Benchmark History */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

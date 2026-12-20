@@ -9,8 +9,9 @@ interface ModelProfileModalProps {
   onError: (msg: string) => void;
 }
 
-import {VisualFlagEditor,Preview} from "./VisualFlagEditor"
-import type {DiscoveredModel} from "../types"
+import { VisualFlagEditor, Preview } from "./VisualFlagEditor";
+import { VramFitBar } from "./VramFitBar";
+import type { DiscoveredModel, VramEstimate } from "../types";
 export function ModelProfileModal({
   modelId,model,running,initialPreset,
   onClose,
@@ -20,6 +21,53 @@ export function ModelProfileModal({
   const [preview,setPreview]=useState(initialPreset)
   const [newPresetName, setNewPresetName] = useState("");
   const [saving, setSaving] = useState(false);
+  const [vramEst, setVramEst] = useState<VramEstimate | null>(null);
+
+  useEffect(() => {
+    if (!profile) return;
+    let active = true;
+    const t = window.setTimeout(() => {
+      invoke<VramEstimate>("estimate_vram_fit", {
+        modelId,
+        profile,
+        preset: preview,
+      })
+        .then((res) => {
+          if (active) setVramEst(res);
+        })
+        .catch(() => {
+          if (active) setVramEst(null);
+        });
+    }, 100);
+    return () => {
+      active = false;
+      window.clearTimeout(t);
+    };
+  }, [modelId, profile, preview]);
+
+  function handleFitContext(recommendedCtx: number) {
+    if (!profile) return;
+    const targetPreset = profile.presets[preview];
+    if (!targetPreset) return;
+    const cleaned: string[] = [];
+    for (let i = 0; i < targetPreset.args.length; i++) {
+      const tok = targetPreset.args[i];
+      const name = tok.includes("=") ? tok.slice(0, tok.indexOf("=")) : tok;
+      if (name === "-c" || name === "--ctx-size") {
+        if (!tok.includes("=") && i + 1 < targetPreset.args.length) i++;
+        continue;
+      }
+      cleaned.push(tok);
+    }
+    cleaned.push("-c", String(recommendedCtx));
+    setProfile({
+      ...profile,
+      presets: {
+        ...profile.presets,
+        [preview]: { ...targetPreset, args: cleaned },
+      },
+    });
+  }
 
   useEffect(() => {
     invoke<ModelProfileConfig>("get_model_profile", { modelId })
@@ -276,6 +324,7 @@ export function ModelProfileModal({
           </div>
         )}
 
+{profile&&<div className="px-5 pt-2"><VramFitBar compact estimate={vramEst} onFitContext={handleFitContext}/></div>}
 {profile&&<div className="tools px-5"><select aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
 <Preview profile={profile} preset={preview}/>
 {running&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}</div>}
