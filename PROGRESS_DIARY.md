@@ -2,13 +2,13 @@
 
 ## Current State & Resume Pointer
 
-- **Active branch**: `feat/updates-hardening` (Phase D, branched from `main` after Phase C merge)
-- **Working tree**: Starting Phase D (`E:\AIAI\aiai-launcher.exe` SHA-256 verified unchanged: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`)
-- **Current phase & exact next unchecked step**: Phase C (`feat/migration-hardening`) verified & merging → Start **Phase D (`feat/updates-hardening`)**: harden `updates.rs` (bounded connect/request timeout, pure JSON/status response parser + tests for 403/429 rate-limit, malformed JSON, prerelease/build-metadata semver) and add per-version persisted dismiss button on the update banner in `src/App.tsx`.
+- **Active branch**: `chore/nsis-v0.2.0-verify` (Phase E, branched from `main` after Phase D merge)
+- **Working tree**: Starting Phase E (`E:\AIAI\aiai-launcher.exe` SHA-256 verified unchanged: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`)
+- **Current phase & exact next unchecked step**: Phase D (`feat/updates-hardening`) verified & merging → Start **Phase E (`chore/nsis-v0.2.0-verify`)**: build `AIAI Launcher_0.2.0_x64-setup.exe` (`npx.cmd tauri build --bundles nsis`), run 5 isolated smoke tests under `E:\Temp\aiai-loop-test\` (fresh install, marker consumption, simulated `0.1.0 → 0.2.0` upgrade preserving preferences/models, `< 10 GiB` guard logic check, non-destructive uninstall), record byte size & SHA-256, merge to `main`.
 - **Last passing verification**:
   - `npx.cmd tsc --noEmit`: 0 errors
   - `npm.cmd run build`: 0 warnings
-  - `cargo test --manifest-path src-tauri\Cargo.toml`: **80 passed, 0 failed, 0 ignored, 0 warnings**
+  - `cargo test --manifest-path src-tauri\Cargo.toml`: **81 passed, 0 failed, 0 ignored, 0 warnings**
 - **Active blockers**: None.
 
 ## Current Status
@@ -69,6 +69,7 @@
 - 2026-12-20 23:33 CET — Phase A (`chore/bump-v0.2.0`): Aligned version `0.1.0 → 0.2.0` across `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`, dynamic `env!("CARGO_PKG_VERSION")` User-Agent in `hf_importer.rs`/`updates.rs`, and `README.md`; added `0.2.0` semver assertions in `updates.rs`. `tsc`, `build`, `cargo test` (**76 passed, 0 failed, 0 warnings**). Live `E:\AIAI\aiai-launcher.exe` SHA-256 unchanged.
 - 2026-12-20 23:35 CET — Phase B (`feat/gguf-parser-hardening`): Added `MAX_TENSOR_COUNT`, `MAX_ARRAY_LEN`, skipped-string header bound, and `resolve_primary_shard_path` in `gguf.rs`; added 3 hardening tests covering unsupported versions, absurd OOM counts, split-shard resolution, non-standard architectures (zero NaN/panic), and 64k–128k contexts. `tsc`, `build`, `cargo test` (**79 passed**, +3 tests, 0 warnings). Live `E:\AIAI\aiai-launcher.exe` SHA-256 unchanged.
 - 2026-12-20 23:36 CET — Phase C (`feat/migration-hardening`): Hardened `migration.rs` with `normalize_target_dir` (trailing slashes), stale `.migrate.part` pre-cleanup, early read-only destination rejection, and isolated tests under `E:\Temp\aiai-loop-test\` covering spaces, Unicode paths, trailing slashes, stale parts, and read-only destinations. `tsc`, `build`, `cargo test` (**80 passed**, +1 test, 0 warnings). Live `E:\AIAI\aiai-launcher.exe` SHA-256 unchanged.
+- 2026-12-20 23:38 CET — Phase D (`feat/updates-hardening`): Bounded HTTP connect/request timeouts (5s/10s), extracted `parse_launcher_release_response` with `github.com/Kinetix288/AiAi/` URL validation + unit tests for 403 rate-limit, malformed JSON, build metadata, and untrusted URL stripping; added per-version persisted banner dismiss in `App.tsx`. `tsc`, `build`, `cargo test` (**81 passed**, +1 test, 0 warnings). Live `E:\AIAI\aiai-launcher.exe` SHA-256 unchanged.
 
 ## Decisions & Gotchas
 
