@@ -2,13 +2,14 @@
 
 ## Current Status
 
-Slice 1 checkpoint. 14 modules parsed. Two Rust tests added for Windows CI.
+Slice 2 checkpoint. 15 modules parsed. Slice 1 Windows TypeScript and Vite passed.
 
 ## Completed Slices
 
 - 2026-12-20 03:21 CET — Preflight only. Inspected main and created PROGRESS_DIARY.md on phase6/preflight. No implementation slices completed.
 - 2026-12-20 03:24 CET — Baseline restored from Phase5-source.zip (src/, src-tauri/src/, src-tauri/Cargo.toml). Removed only hash-matched IMPLEMENTATION_PLAN.md. Updated PROGRESS_DIARY.md.
 - 2026-12-20 03:26 CET — Slice 1 — Port conflict and safe recovery. Files: main.rs single_instance.rs ports.rs server.rs lib.rs src/App.tsx src/types.ts, PROGRESS_DIARY.md.
+- 2026-12-20 03:28 CET — Slice 2 — Health checks and redacted report export. Files: diagnostics.rs lib.rs Diagnostics.tsx src/App.tsx, PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -18,6 +19,7 @@ Slice 1 checkpoint. 14 modules parsed. Two Rust tests added for Windows CI.
 - Keep writes portable, destroy WebView2 on tray close and avoid central AI services. Verify and document each slice before the next checkpoint. Windows testing and deployment require a Windows environment.
 - The transfer manifest matched GitHub originals including line-ending normalization. No transfer script was executed.
 - The launcher no longer probes another process with the API key. Safe recovery builds a temporary profile with no adapters or speculation. The free port is persisted only on explicit switch.
+- Read-only checks use an allowlist of report fields, with a second secret masking pass. Warn below 10 GiB. Never show raw TOML parse errors.
 
 ## Known Issues / Broken State
 
@@ -25,4 +27,4 @@ Windows CI pending. No local Windows deployment access.
 
 ## Next Exact Step
 
-Run Windows verification of the port helper and transient profile, then implement diagnostics.
+Verify diagnostics CI then implement dashboard slot activity.

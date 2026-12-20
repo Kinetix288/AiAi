@@ -1,4 +1,5 @@
 import {CommandPalette,copyApi} from "./components/CommandPalette"
+import { Diagnostics } from "./components/Diagnostics";
 import {Preferences} from "./components/Preferences"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -536,6 +537,7 @@ export default function App() {
         )}
 
 <CommandPalette snap={snap} tabs={TABS.map(t=>t.id)} jump={id=>setActiveTab(id as TabId)} error={handleError}/>
+{(activeTab === "logs" || activeTab === "config") && <Diagnostics error={handleError} />}
 <Preferences visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
         {/* Active Tab View */}
         {activeTab === "console" && (

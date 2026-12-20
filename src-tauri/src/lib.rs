@@ -1,6 +1,7 @@
 pub mod benchmark;
 pub mod config;
 pub mod defender;
+mod diagnostics;
 pub mod dxgi;
 mod fast_download;
 mod flag_codec;
@@ -413,6 +414,7 @@ pub fn run(
             update_rocm_runtime,
             read_active_log_tail,
             get_debug_summary,
+            diagnostics::health_check,
             check_updates_now,
             edit_config_file,
             reload_config_file,
