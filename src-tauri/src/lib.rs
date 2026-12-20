@@ -5,6 +5,7 @@ mod diagnostics;
 pub mod dxgi;
 mod fast_download;
 mod flag_codec;
+pub mod gguf;
 pub mod hf_importer;
 pub mod icons;
 pub mod logs;
@@ -768,16 +769,15 @@ fn estimate_vram_fit(
     .collect();
 
     let (ctx, ngl, ctk, ctv, mmproj_opt) = vram_fit::parse_args_for_estimate(&args);
+    let primary_path = mgr.paths.resolve_path(&model.model_path);
+    let gguf_meta = gguf::parse_gguf_file(&primary_path).ok();
     let snap = mgr.snapshot(&app);
     let model_bytes = snap
         .models
         .iter()
         .find(|m| m.id == target_id)
         .map(|m| m.total_bytes)
-        .unwrap_or_else(|| {
-            let p = mgr.paths.resolve_path(&model.model_path);
-            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-        });
+        .unwrap_or_else(|| std::fs::metadata(&primary_path).map(|m| m.len()).unwrap_or(0));
     let mmproj_bytes = vram_fit::mmproj_file_bytes(mmproj_opt.as_deref());
     let ceiling_mb = dxgi::query_amd_vram()
         .map(|v| {
@@ -791,7 +791,7 @@ fn estimate_vram_fit(
         .filter(|&mb| mb > 0.0)
         .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
 
-    Ok(vram_fit::estimate_vram(
+    Ok(vram_fit::estimate_vram_with_gguf(
         model_bytes,
         mmproj_bytes,
         ctx,
@@ -799,6 +799,7 @@ fn estimate_vram_fit(
         &ctk,
         &ctv,
         ceiling_mb,
+        gguf_meta.as_ref(),
     ))
 }
 
@@ -826,16 +827,15 @@ fn fit_context_to_vram_cmd(
     .collect();
     let (_ctx, ngl, ctk, ctv, mmproj_opt) = vram_fit::parse_args_for_estimate(&args);
 
+    let primary_path = mgr.paths.resolve_path(&model.model_path);
+    let gguf_meta = gguf::parse_gguf_file(&primary_path).ok();
     let snap = mgr.snapshot(&app);
     let model_bytes = snap
         .models
         .iter()
         .find(|m| m.id == target_id)
         .map(|m| m.total_bytes)
-        .unwrap_or_else(|| {
-            let p = mgr.paths.resolve_path(&model.model_path);
-            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-        });
+        .unwrap_or_else(|| std::fs::metadata(&primary_path).map(|m| m.len()).unwrap_or(0));
     let mmproj_bytes = vram_fit::mmproj_file_bytes(mmproj_opt.as_deref());
     let ceiling_mb = dxgi::query_amd_vram()
         .map(|v| {
@@ -849,13 +849,14 @@ fn fit_context_to_vram_cmd(
         .filter(|&mb| mb > 0.0)
         .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
 
-    let safe_ctx = vram_fit::fit_context_to_vram(
+    let safe_ctx = vram_fit::fit_context_to_vram_with_gguf(
         model_bytes,
         mmproj_bytes,
         ngl,
         &ctk,
         &ctv,
         ceiling_mb,
+        gguf_meta.as_ref(),
     )
     .ok_or_else(|| {
         "Context reduction alone isn't enough at this offload level. Try reducing -ngl, switching KV cache to q8_0/q4_0, or choosing a smaller quant."

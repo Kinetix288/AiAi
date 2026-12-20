@@ -127,6 +127,9 @@ export interface VramEstimate {
   ctv: string;
   recommended_context: number | null;
   advice: string | null;
+  source: "gguf_exact" | "heuristic_fallback";
+  native_context_length: number | null;
+  context_warning: string | null;
 }
 
 export interface HfShardFile {

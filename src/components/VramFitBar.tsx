@@ -78,6 +78,16 @@ export function VramFitBar({
             )}
             {meta.label}
           </span>
+          <span
+            className="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase tracking-[0.04em] bg-[#16181D] border border-[#262930] text-[#9AA1AE]"
+            title={
+              estimate.source === "gguf_exact"
+                ? "Exact per-layer KV math from GGUF metadata header"
+                : "Heuristic VRAM estimate (GGUF header unavailable)"
+            }
+          >
+            {estimate.source === "gguf_exact" ? "GGUF" : "EST"}
+          </span>
           <span className="text-[12px] font-mono text-[#D1D5DB] tabular-nums">
             {fmtGb(estimate.total_mb)} / {fmtGb(ceiling)} GB ·{" "}
             <span
@@ -160,6 +170,12 @@ export function VramFitBar({
         )}
       </div>
 
+      {estimate.context_warning && (
+        <div className="text-[11.5px] text-[#FFB020] leading-snug flex items-center gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span>{estimate.context_warning}</span>
+        </div>
+      )}
       {estimate.advice && (
         <div className="text-[11.5px] text-[#9AA1AE] leading-snug">
           {estimate.advice}
