@@ -6,9 +6,22 @@ export const copyApi=(port:number)=>navigator.clipboard.writeText("http://127.0.
 export function CommandPalette({snap,tabs,jump,error}:{snap:ServerSnapshot,tabs:string[],jump:(id:string)=>void,error:(msg:string)=>void}){
  const [open,show]=useState(false),[query,set]=useState(""),[index,select]=useState(0)
  useEffect(()=>{
- const key=(e:KeyboardEvent)=>{if(e.ctrlKey&&e.key.toLowerCase()==="k"){e.preventDefault();show(o=>!o);set("");select(0)}}
+ const key = (e: KeyboardEvent) => {
+   if (e.key === "Escape" && open) {
+     e.preventDefault();
+     show(false);
+     return;
+   }
+   if (e.repeat || e.isComposing || !e.ctrlKey || e.key.toLowerCase() !== "k") return;
+   if (!open && e.target instanceof HTMLElement &&
+       (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
+   e.preventDefault();
+   show(o => !o);
+   set("");
+   select(0);
+ }
  window.addEventListener("keydown",key);return ()=>window.removeEventListener("keydown",key)
- },[])
+ },[open])
  if(!open)return null
  const actions:Record<string,()=>unknown>={
  "Copy Local API URL":()=>copyApi(snap.port),
@@ -22,7 +35,7 @@ export function CommandPalette({snap,tabs,jump,error}:{snap:ServerSnapshot,tabs:
  return <div className="fixed inset-0 z-[100] bg-black/70 grid place-items-center" onMouseDown={()=>show(false)}>
  <div className="tools bay w-[540px] flex flex-col gap-1" role="dialog" aria-label="Commands" onMouseDown={e=>e.stopPropagation()}>
  <input autoFocus placeholder="Search commands, models and presets" value={query} onChange={e=>{set(e.target.value);select(0)}} onKeyDown={e=>{
- if(e.key==="Escape")show(false)
+ if(e.key==="Escape"){e.preventDefault();e.stopPropagation();show(false)}
  if(e.key==="Enter")run(items[index])
  if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();select((index+(e.key==="ArrowDown"?1:-1)+items.length)%(items.length||1))}
  }}/>

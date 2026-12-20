@@ -357,6 +357,37 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing || e.repeat || !snap) return;
+      if (document.querySelector('[aria-label="Commands"]')) return;
+      if (e.key === "Escape") {
+        if (editingModelId) setEditingModelId(null);
+        else if (showAppPicker) setShowAppPicker(false);
+        else if (confirmRocmUpdate) setConfirmRocmUpdate(false);
+        return;
+      }
+      if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || editingModelId) return;
+      if (e.target instanceof HTMLElement &&
+        (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
+      if (/^[1-5]$/.test(e.key)) {
+        e.preventDefault();
+        const tab = TABS[Number(e.key) - 1].id;
+        if (tab === "models") setStorageRefreshSignal(v => v + 1);
+        setActiveTab(tab);
+      } else if (e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        if (activeTab === "console" && !busyAction && !snap.rocm_updating && !snap.benchmark_running) {
+          void runAction("restart", () => invoke("restart_server"));
+        }
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [snap, editingModelId, activeTab, showAppPicker, confirmRocmUpdate, busyAction]);
+
+  useEffect(() => { document.querySelector("main")?.scrollTo(0, 0); }, [activeTab]);
+
   if (!snap) {
     return (
       <div className="h-screen bg-[#121316] text-[#9AA1AE] flex items-center justify-center font-mono text-[14px]">
@@ -382,7 +413,7 @@ export default function App() {
 
   return (
     /* Guard 2: Locked h-screen shell with pinned TitleBar + tab bar */
-    <div className="h-screen flex flex-col overflow-hidden bg-[#121316] text-[#F2F4F8]">
+    <div className="dashboard h-full flex flex-col overflow-hidden bg-[#121316] text-[#F2F4F8]">
       {/* Pinned 42px Frameless TitleBar */}
       <TitleBar
         status={snap.status}
@@ -396,11 +427,13 @@ export default function App() {
       {/* Pinned Rackmount Navigation Bar */}
       <nav className="h-[48px] bg-[#121316] border-b border-[#262930] px-6 flex items-center justify-between gap-4 shrink-0 select-none">
         <div className="flex items-center h-full gap-1">
-          {TABS.map((tab) => {
+          {TABS.map((tab, index) => {
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                title={"Ctrl+" + (index + 1)}
+                aria-current={isActive ? "page" : undefined}
                 type="button"
                 onClick={() => {
                   if (tab.id === "models") {
@@ -431,12 +464,7 @@ export default function App() {
         )}
       </nav>
 
-      {/* Scrollable Workspace (LOGS tab manages its own internal scroll) */}
-      <main
-        className={`flex-1 min-h-0 p-6 flex flex-col gap-5 ${
-          activeTab === "logs" ? "overflow-hidden" : "overflow-y-auto"
-        }`}
-      >
+      <main className="flex-1 min-h-0 p-6 flex flex-col gap-5 overflow-y-auto">
         {/* Conditional IPC Error Banner */}
         {errorBanner && (
           <div className="border-l-4 border-l-[#FF3B30] bg-[#1A1C21] border border-[#262930] rounded-lg px-4 py-3 text-[14px] text-[#F2F4F8] flex items-center justify-between gap-4 shrink-0">

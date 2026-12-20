@@ -71,6 +71,16 @@ export function StorageTab({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cacheNote, setCacheNote] = useState<string | null>(null);
 
+  useEffect(() => {
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector('[role="dialog"]')) return;
+      if (confirmDeleteId) setConfirmDeleteId(null);
+      else if (source) { setSource(""); setMessage(""); }
+    };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [source, confirmDeleteId]);
+
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {

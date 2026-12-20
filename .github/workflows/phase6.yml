@@ -18,6 +18,11 @@ jobs:
       - run: npm.cmd ci
       - run: npx.cmd tsc --noEmit
       - run: npm.cmd run build
+      - name: Minimum dashboard layout and shortcuts
+        run: |
+          npm.cmd install --prefix "$env:RUNNER_TEMP\ui" --ignore-scripts --no-audit playwright-core@1.52.0
+          $env:NODE_PATH = "$env:RUNNER_TEMP\ui\node_modules"
+          node tests/dashboard.cjs
       - run: cargo test --locked --manifest-path src-tauri\Cargo.toml
       - if: "contains(github.event.head_commit.message, 'release') || github.event_name == 'workflow_dispatch'"
         run: npx.cmd tauri build --no-bundle

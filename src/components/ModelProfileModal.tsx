@@ -121,8 +121,8 @@ export function ModelProfileModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6">
-      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-[#121316] border border-[#343842] shadow-2xl overflow-hidden">
+    <div role="dialog" aria-modal="true" aria-label="Model profile" className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6">
+      <div className="w-full max-w-4xl max-h-full flex flex-col rounded-2xl bg-[#121316] border border-[#343842] shadow-2xl overflow-hidden">
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-[#0B0C0E] border-b border-[#262930]">
           <div>
@@ -225,7 +225,7 @@ export function ModelProfileModal({
                   key={key}
                   className="rounded-lg bg-[#0B0C0E] border border-[#262930] p-3.5 flex flex-col gap-2.5"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between">
                     <span className="font-mono text-[13px] font-semibold uppercase tracking-[0.06em] text-[var(--accent)]">
                       {key}
                     </span>

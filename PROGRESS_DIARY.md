@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Slice 6 checkpoint. 16 modules parsed. Slice 5 Windows TypeScript passed.
+Slice 7 checkpoint. 16 modules and browser smoke script parsed. Windows CI through Slice 2 passed 35 Rust tests. Slice 6 TypeScript passed.
 
 ## Completed Slices
 
@@ -14,6 +14,7 @@ Slice 6 checkpoint. 16 modules parsed. Slice 5 Windows TypeScript passed.
 - 2026-12-20 03:31 CET — Slice 4 — Benchmark filters, sorting, best runs and CSV. Files: benchmark.rs server.rs lib.rs src/App.tsx src/types.ts BenchmarkMatrix.tsx, PROGRESS_DIARY.md.
 - 2026-12-20 03:33 CET — Slice 5 — Duplicate and reorder presets. Files: config.rs hf_importer.rs models.rs server.rs src/types.ts ModelProfileModal.tsx, PROGRESS_DIARY.md.
 - 2026-12-20 03:35 CET — Slice 6 — Sequential model download queue. Files: queue.rs server.rs lib.rs src/App.tsx src/types.ts ImportModelTab.tsx, PROGRESS_DIARY.md.
+- 2026-12-20 03:38 CET — Slice 7 — Dashboard shortcuts, modal escape and responsive spacing. Files: src/App.tsx src/index.css ModelProfileModal.tsx CommandPalette.tsx StorageTab.tsx LogsTab.tsx tests/dashboard.cjs .github/workflows/phase6.yml, PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -28,6 +29,7 @@ Slice 6 checkpoint. 16 modules parsed. Slice 5 Windows TypeScript passed.
 - Keep the newest 100 rows plus each older winning run. Ties go to the latest. CSV exports the selected model and preset in newest-first order.
 - An explicit order list keeps existing map-based TOML compatible. The console and tray consume the same ordered model snapshot. Clones have independent args and LoRA settings.
 - One Rust worker owns the session queue across dashboard closure. Pending items are in memory. Partial payloads keep Phase 5 disk resume semantics. A failed job does not block the rest.
+- CI uses isolated Playwright Core with Edge against built assets and mocked Tauri, no app dependency. Test 1040x700 at 100%, 110% and 125%.
 
 ## Known Issues / Broken State
 
@@ -35,4 +37,4 @@ Windows CI pending. No local Windows deployment access.
 
 ## Next Exact Step
 
-Check queue TypeScript, then implement keyboard handling and audit the minimum layout.
+Review Edge smoke output and repair any clipping before release verification.
