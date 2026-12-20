@@ -410,6 +410,7 @@ pub fn run(
             check_defender_exclusion,
             dismiss_defender_check,
             poll_telemetry,
+            cancel_generation,
             run_speed_test,
             update_rocm_runtime,
             read_active_log_tail,
@@ -707,4 +708,9 @@ fn preview_command(
 #[tauri::command]
 async fn switch_free_port(app: AppHandle, mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
     mgr.switch_free_port(app).await
+}
+
+#[tauri::command]
+fn cancel_generation(mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
+    mgr.cancel_generation()
 }

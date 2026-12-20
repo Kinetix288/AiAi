@@ -188,6 +188,7 @@ export default function App() {
     }
 
     let cancelled = false;
+    let timer: number | undefined;
     const poll = () => {
       invoke<TelemetrySnapshot | null>("poll_telemetry")
         .then((res) => {
@@ -198,16 +199,16 @@ export default function App() {
             setTpsHistory((prev) => [...prev.slice(-29), tps]);
           }
         })
-        .catch(() => {});
+        .catch(() => { if (!cancelled) setTelemetry(null); })
+        .finally(() => { if (!cancelled) timer = window.setTimeout(poll, 2000); });
     };
 
     poll();
-    const id = window.setInterval(poll, 3000);
     return () => {
       cancelled = true;
-      window.clearInterval(id);
+      window.clearTimeout(timer);
     };
-  }, [isServerActive]);
+  }, [isServerActive, snap?.port, snap?.active_model_id]);
 
   // Live Log Tail polling — ONLY when LOGS tab is open
   useEffect(() => {
@@ -769,6 +770,17 @@ export default function App() {
                   </span>
                 </div>
 
+                <div className="tools text-xs tabular-nums max-h-36 overflow-auto">
+                  {telemetry?.slots.map(slot => <div key={slot.id} className="flex flex-wrap gap-x-3 py-1">
+                    <strong>#{slot.id} · {slot.state}</strong>
+                    <span>Prompt {slot.processed ?? "—"}</span>
+                    <span>Generated {slot.generated ?? "—"}</span>
+                    <span>KV reuse {slot.reuse == null ? "—" : Math.round(slot.reuse * 100) + "%"}</span>
+                  </div>)}
+                  {snap.benchmark_running ? <button onClick={() => invoke("cancel_generation").catch(e => handleError(String(e)))}>
+                    Cancel Generation · Speed Test
+                  </button> : !!telemetry?.slots.length && <small>Cancel external requests in the originating client.</small>}
+                </div>
                 <Sparkline samples={tpsHistory} active={isServerActive} />
               </section>
 

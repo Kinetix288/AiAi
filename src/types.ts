@@ -80,6 +80,7 @@ export interface TelemetrySnapshot {
   prompt_tps: number | null;
   predicted_tps: number | null;
   kv_cache_usage_ratio: number | null;
+  slots: {id:number; state:string; processed:number|null; generated:number|null; reuse:number|null}[];
   active_slots: number;
   total_slots: number;
   tokens_predicted_total: number | null;

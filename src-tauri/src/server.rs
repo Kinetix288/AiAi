@@ -91,6 +91,7 @@ struct InnerState {
     rocm_updating: bool,
     last_benchmark: Option<BenchmarkResult>,
     benchmark_running: bool,
+    benchmark_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     benchmark_history: BenchmarkHistory,
     hf_importing: bool,
     hf_cancel: Option<watch::Sender<bool>>,
@@ -260,6 +261,7 @@ impl ServerManager {
                 rocm_updating: false,
                 last_benchmark,
                 benchmark_running: false,
+                benchmark_cancel: None,
                 benchmark_history,
                 hf_importing: false,
                 hf_cancel: None,
@@ -715,7 +717,7 @@ impl ServerManager {
         }
 
         // Phase B: Active Watchdog (Idle Auto-Unload every 2.5s, GPU Conflict every 5s)
-        let slots_url = format!("http://127.0.0.1:{}/slots", port);
+        let metrics_url = format!("http://127.0.0.1:{port}/metrics");
         let mut last_activity = Instant::now();
         let mut last_fingerprint = String::new();
         let mut last_gpu_check = Instant::now();
@@ -750,47 +752,30 @@ impl ServerManager {
                 )
             };
 
-            // 1. Poll /slots to track Generating vs Ready and idle activity
-            let mut req = client.get(&slots_url);
-            if let Some(ref k) = api_key {
-                req = req.bearer_auth(k);
-            }
-
-            if let Ok(resp) = req.send().await {
-                if resp.status().is_success() {
-                    if let Ok(json) = resp.json::<serde_json::Value>().await {
-                        let (is_generating, fingerprint) = parse_slots_activity(&json);
-                        if is_generating
-                            || (!fingerprint.is_empty() && fingerprint != last_fingerprint)
-                        {
-                            last_activity = Instant::now();
-                            last_fingerprint = fingerprint;
-                        }
-
-                        let desired = if is_generating {
-                            ServerStateKind::Generating
-                        } else {
-                            ServerStateKind::Ready
-                        };
-
-                        let changed = {
-                            let mut guard = self.inner.lock().unwrap();
-                            if guard.active_run_id != run_id {
-                                return;
-                            }
-                            if guard.status != desired {
-                                guard.status = desired;
-                                true
-                            } else {
-                                false
-                            }
-                        };
-
-                        if changed {
-                            self.emit_state(&app);
-                        }
-                    }
+            // Tray supervision uses aggregate counters only. A failed sample
+            // cannot prove idleness, so never unload on missing metrics.
+            let mut req = client.get(&metrics_url);
+            if let Some(ref k) = api_key { req = req.bearer_auth(k); }
+            let activity = async {
+                let body = req.send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+                parse_activity(&body)
+            }.await;
+            if let Some((generating, fingerprint)) = activity {
+                if generating || fingerprint != last_fingerprint {
+                    last_activity = Instant::now();
+                    last_fingerprint = fingerprint;
                 }
+                let desired = if generating { ServerStateKind::Generating } else { ServerStateKind::Ready };
+                let changed = {
+                    let mut guard = self.inner.lock().unwrap();
+                    if guard.active_run_id != run_id { return; }
+                    let changed = guard.status != desired;
+                    guard.status = desired;
+                    changed
+                };
+                if changed { self.emit_state(&app); }
+            } else {
+                last_activity = Instant::now();
             }
 
             // 2. Idle Auto-Unload check
@@ -1191,10 +1176,16 @@ impl ServerManager {
         Some(telemetry::poll_live_telemetry(port, api_key.as_deref()).await)
     }
 
+    pub fn cancel_generation(&self) -> Result<(), String> {
+        self.inner.lock().unwrap().benchmark_cancel.take()
+            .ok_or("No launcher-owned generation")?.send(()).map_err(|_| "Generation ended".into())
+    }
+
     pub async fn run_speed_test(
         self: &Arc<Self>,
         app: AppHandle,
     ) -> Result<BenchmarkResult, String> {
+        let (cancel, stopped) = tokio::sync::oneshot::channel();
         let (port, api_key, model_id, model_name, preset) = {
             let mut guard = self.inner.lock().unwrap();
             if guard.status != ServerStateKind::Ready {
@@ -1204,6 +1195,7 @@ impl ServerManager {
                 return Err("A speed test is already in progress".to_string());
             }
             guard.benchmark_running = true;
+            guard.benchmark_cancel = Some(cancel);
 
             let model_id = guard.config.active.model.clone();
             let model_name = guard
@@ -1224,9 +1216,10 @@ impl ServerManager {
 
         self.emit_state(&app);
 
-        let res =
-            benchmark::run_speed_test(port, api_key.as_deref(), &model_id, &model_name, &preset)
-                .await;
+        let res = tokio::select! {
+            result = benchmark::run_speed_test(port, api_key.as_deref(), &model_id, &model_name, &preset) => result,
+            _ = stopped => Err("Speed test cancelled".to_string()),
+        };
 
         let llama_build = {
             let (cached, server_exe) = {
@@ -1250,6 +1243,7 @@ impl ServerManager {
         {
             let mut guard = self.inner.lock().unwrap();
             guard.benchmark_running = false;
+            guard.benchmark_cancel = None;
             if let Ok(ref b) = res {
                 let entry = benchmark::to_history_entry(b, &llama_build);
                 let saved = guard.benchmark_history.append_with_delta(entry);
@@ -2045,43 +2039,22 @@ impl ServerManager {
     }
 }
 
-fn parse_slots_activity(val: &serde_json::Value) -> (bool, String) {
-    let Some(arr) = val.as_array() else {
-        return (false, String::new());
-    };
-
-    let mut is_generating = false;
-    let mut fp = String::new();
-
-    for slot in arr {
-        let processing = slot
-            .get("is_processing")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || slot
-                .get("state")
-                .and_then(|v| v.as_i64())
-                .map(|s| s != 0)
-                .unwrap_or(false);
-
-        if processing {
-            is_generating = true;
+fn parse_activity(body: &str) -> Option<(bool, String)> {
+    let mut active = None;
+    let mut fingerprint = String::new();
+    for line in body.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(metric) = fields.next() else { continue };
+        match metric.split('{').next()? {
+            "llamacpp:requests_processing" => active = Some(fields.next()?.parse::<f64>().ok()? > 0.),
+            "llamacpp:tokens_predicted_total" | "llamacpp:prompt_tokens_total" => {
+                fingerprint.push_str(fields.next()?);
+                fingerprint.push('/');
+            }
+            _ => {}
         }
-
-        let id_task = slot.get("id_task").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let n_decoded = slot
-            .get("next_token")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|t| t.get("n_decoded"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let n_past = slot.get("n_past").and_then(|v| v.as_i64()).unwrap_or(0);
-
-        fp.push_str(&format!("{}:{}:{};", id_task, n_decoded, n_past));
     }
-
-    (is_generating, fp)
+    Some((active?, fingerprint))
 }
 
 #[cfg(test)]

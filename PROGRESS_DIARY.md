@@ -2,7 +2,7 @@
 
 ## Current Status
 
-Slice 2 checkpoint. 15 modules parsed. Slice 1 Windows TypeScript and Vite passed.
+Slice 3 checkpoint. 15 modules parsed. Slice 2 Windows TypeScript passed.
 
 ## Completed Slices
 
@@ -10,6 +10,7 @@ Slice 2 checkpoint. 15 modules parsed. Slice 1 Windows TypeScript and Vite passe
 - 2026-12-20 03:24 CET — Baseline restored from Phase5-source.zip (src/, src-tauri/src/, src-tauri/Cargo.toml). Removed only hash-matched IMPLEMENTATION_PLAN.md. Updated PROGRESS_DIARY.md.
 - 2026-12-20 03:26 CET — Slice 1 — Port conflict and safe recovery. Files: main.rs single_instance.rs ports.rs server.rs lib.rs src/App.tsx src/types.ts, PROGRESS_DIARY.md.
 - 2026-12-20 03:28 CET — Slice 2 — Health checks and redacted report export. Files: diagnostics.rs lib.rs Diagnostics.tsx src/App.tsx, PROGRESS_DIARY.md.
+- 2026-12-20 03:30 CET — Slice 3 — Live slots and generation cancellation. Files: telemetry.rs server.rs lib.rs src/App.tsx src/types.ts, PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -20,6 +21,7 @@ Slice 2 checkpoint. 15 modules parsed. Slice 1 Windows TypeScript and Vite passe
 - The transfer manifest matched GitHub originals including line-ending normalization. No transfer script was executed.
 - The launcher no longer probes another process with the API key. Safe recovery builds a temporary profile with no adapters or speculation. The free port is persisted only on explicit switch.
 - Read-only checks use an allowlist of report fields, with a second secret masking pass. Warn below 10 GiB. Never show raw TOML parse errors.
+- Only the dashboard requests slots, with no overlapping polls. Tray idle management uses aggregate metrics and conservatively skips unload on unknown activity. Cancel drops the launcher-owned benchmark request. External clients retain cancellation control.
 
 ## Known Issues / Broken State
 
@@ -27,4 +29,4 @@ Windows CI pending. No local Windows deployment access.
 
 ## Next Exact Step
 
-Verify diagnostics CI then implement dashboard slot activity.
+Check Windows results then implement benchmark matrix and CSV.
