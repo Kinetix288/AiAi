@@ -703,8 +703,8 @@ fn preview_command(
         use_fallback,
         &mgr.paths,
     );
-    let mut result = vec![cfg.general.server_exe];
-    result.extend(server::redact_cli_args(&args));
+    let mut result = vec![cfg.general.server_exe.clone()];
+    result.extend(server::redact_cli_args_with_config(&args, &cfg));
     Ok(result)
 }
 

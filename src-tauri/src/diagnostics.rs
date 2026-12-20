@@ -15,7 +15,7 @@ pub fn export(paths: &PortablePaths, prefix: &str, extension: &str, text: &str) 
     Ok(path.display().to_string())
 }
 
-fn redact(text: &str, cfg: &AppConfig) -> String {
+pub(crate) fn redact(text: &str, cfg: &AppConfig) -> String {
     let mut result = text.to_string();
     let mut secrets = [cfg.downloads.hf_token.trim(), cfg.network.lan_api_key.trim()];
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));

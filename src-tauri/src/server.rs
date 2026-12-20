@@ -200,7 +200,15 @@ pub fn assemble_server_args(
     out
 }
 
-/// Redacts `--api-key <secret>` (and `--api-key=<secret>`) from CLI arguments for safe Debug Summary export.
+fn is_secret_flag(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "--api-key" | "--hf-token" | "--token" | "--access-token"
+    )
+}
+
+/// Redacts secret flags (`--api-key`, `--hf-token`, `--token`, `--access-token`)
+/// in both `--flag value` and `--flag=value` forms for safe preview/Debug Summary export.
 pub fn redact_cli_args(args: &[OsString]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut redact_next = false;
@@ -212,17 +220,30 @@ pub fn redact_cli_args(args: &[OsString]) -> Vec<String> {
             redact_next = false;
             continue;
         }
-        if s == "--api-key" {
+        if let Some((flag, _)) = s.split_once('=') {
+            if is_secret_flag(flag) {
+                out.push(format!("{flag}=<REDACTED>"));
+                continue;
+            }
+        }
+        if is_secret_flag(&s) {
             out.push(s);
             redact_next = true;
-        } else if s.starts_with("--api-key=") {
-            out.push("--api-key=<REDACTED>".to_string());
         } else {
             out.push(s);
         }
     }
 
     out
+}
+
+/// Redacts secret CLI flags and also scrubs any occurrence of configured secrets
+/// (longest-first) across all arguments.
+pub fn redact_cli_args_with_config(args: &[OsString], cfg: &AppConfig) -> Vec<String> {
+    redact_cli_args(args)
+        .into_iter()
+        .map(|arg| crate::diagnostics::redact(&arg, cfg))
+        .collect()
 }
 
 fn now_epoch_ms() -> u64 {
@@ -1520,7 +1541,7 @@ impl ServerManager {
         let resolved_flags = models::resolve_model_config(&cfg, &discovered, &cfg.active.model)
             .map(|mc| {
                 let args = assemble_server_args(&cfg, &mc, &cfg.active.preset, false, &self.paths);
-                redact_cli_args(&args).join(" ")
+                redact_cli_args_with_config(&args, &cfg).join(" ")
             })
             .unwrap_or_else(|| "<model not resolved>".to_string());
 
@@ -1538,7 +1559,7 @@ impl ServerManager {
             None => "No speed test run in this session".to_string(),
         };
 
-        format!(
+        let summary = format!(
             "=== AIAI Launcher Debug Summary ===\n\
              GPU: {}\n\
              llama.cpp ROCm Build: {}\n\
@@ -1556,7 +1577,8 @@ impl ServerManager {
             cfg.general.kv_cache_persistence,
             resolved_flags,
             bench_line
-        )
+        );
+        crate::diagnostics::redact(&summary, &cfg)
     }
 
     // --- Phase 3: Hugging Face Model Importer ---
@@ -2430,4 +2452,43 @@ fn tray_activity_is_unknown_when_metrics_are_missing() {
     assert_eq!(parse_activity("llamacpp:requests_processing 1\nllamacpp:tokens_predicted_total 64\n"),
         Some((true, "64/".into())));
     assert_eq!(parse_activity("llamacpp:requests_processing 0").unwrap().0, false);
+}
+
+#[test]
+fn redact_cli_args_masks_aliases_and_overlapping_secrets() {
+    let mut cfg = AppConfig::default_for_root(&std::env::temp_dir());
+    cfg.network.lan_api_key = "secret".into();
+    cfg.downloads.hf_token = "hf_secret_long".into();
+    let args: Vec<OsString> = [
+        "--api-key",
+        "custom_key",
+        "--hf-token",
+        "hf_other",
+        "--hf-token=hf_eq",
+        "--token",
+        "tok_val",
+        "--access-token=acc_val",
+        "--alias",
+        "run-with-hf_secret_long-and-secret",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let joined = redact_cli_args_with_config(&args, &cfg).join(" ");
+    for leaked in [
+        "custom_key",
+        "hf_other",
+        "hf_eq",
+        "tok_val",
+        "acc_val",
+        "hf_secret_long",
+        "secret",
+    ] {
+        assert!(!joined.contains(leaked), "leaked {leaked} in: {joined}");
+    }
+    assert!(joined.contains("--api-key <REDACTED>"));
+    assert!(joined.contains("--hf-token <REDACTED>"));
+    assert!(joined.contains("--hf-token=<REDACTED>"));
+    assert!(joined.contains("--token <REDACTED>"));
+    assert!(joined.contains("--access-token=<REDACTED>"));
 }
