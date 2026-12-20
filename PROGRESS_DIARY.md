@@ -2,7 +2,14 @@
 
 ## Current Status
 
-All 42 Windows Rust tests passed. TypeScript, Vite and Edge smoke checks passed on 69e347a. Rechecking with updated actions.
+Slices 1–7 implemented. Slice 8 Windows verification passed on 89246036e9a88473782a682bcbbbb68ed67bc70b. Local deployment remains pending.
+
+[Windows run 50572601513](https://github.com/Kinetix288/AiAi/actions/runs/50572601513) passed npx.cmd tsc --noEmit, npm.cmd run build, cargo test --manifest-path src-tauri\Cargo.toml (42 passed, 0 failed), and npx.cmd tauri build --no-bundle. Zero warnings in both final job logs. Edge with mocked Tauri measured zero horizontal overflow on all five tabs at 1040×700 and 100%, 110%, 125%.
+
+[Release archive](https://github.com/Kinetix288/AiAi/actions/runs/50572601513/artifacts/17344995572) independently downloaded and checked against the GitHub digest. The packaged deployment script matched the repository and the executable matched SHA256.txt and the release log.
+
+- Executable SHA-256 `A02C18456FC1E7A2DB18C887909F8E8991762BC9027612E5A04372DBF7FB45FA`
+- ZIP SHA-256 `6DF08FC0E3DFF8755FD4EF8B3527A5B8427A20AB6C5042E0C3DA5F6C2B20937E`
 
 ## Completed Slices
 
@@ -17,6 +24,7 @@ All 42 Windows Rust tests passed. TypeScript, Vite and Edge smoke checks passed 
 - 2026-12-20 03:38 CET — Slice 7 — Dashboard shortcuts, modal escape and responsive spacing. Files: src/App.tsx src/index.css ModelProfileModal.tsx CommandPalette.tsx StorageTab.tsx LogsTab.tsx tests/dashboard.cjs .github/workflows/phase6.yml, PROGRESS_DIARY.md.
 - 2026-12-20 03:40 CET — Slice 8 — Windows release verification and portable installer. Files: benchmark.rs server.rs diagnostics.rs .github/workflows/phase6.yml scripts/Deploy-Phase6.ps1, PROGRESS_DIARY.md.
 - 2026-12-20 03:52 CET — Slice 8 verification — pinned Node 24 checkout and artifact actions in .github/workflows/phase6.yml. Updated PROGRESS_DIARY.md.
+- 2026-12-20 04:07 CET — Slice 8 build and artifact verification complete. Final results recorded in PROGRESS_DIARY.md.
 
 ## Decisions & Gotchas
 
@@ -34,11 +42,12 @@ All 42 Windows Rust tests passed. TypeScript, Vite and Edge smoke checks passed 
 - CI uses isolated Playwright Core with Edge against built assets and mocked Tauri, no app dependency. Test 1040x700 at 100%, 110% and 125%.
 - Tests were added alongside each slice. Final Windows jobs build and verify in parallel. Package deploy script checks SHA-256 before copying, after staging and after atomic replacement, preserving the previous executable in portable cache.
 - The only verification warning came from GitHub Actions. The two action revisions use node24. No launcher dependencies changed.
+- Use run 50572601513, which supersedes run 50571565117. Changes remain on phase6/preflight, main unchanged.
 
 ## Known Issues / Broken State
 
-GitHub warning on 69e347a: Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. Local deployment is inaccessible from the cloud.
+The cloud runner cannot reach the user's Windows E: drive. Installed binary hash, native WebView2 tray memory, C: filesystem activity, real ROCm inference and live downloads are not verified. Only launcher-owned benchmark generation can be cancelled in-app. External clients must cancel their own requests.
 
 ## Next Exact Step
 
-Confirm that the updated Windows release and verification jobs have no warnings, then record the artifact hash.
+On the target Windows PC, quit the old launcher from the tray, extract the verified archive into a separate folder on E: and run its Deploy-Phase6.ps1 in PowerShell. Record the resulting E:\AIAI\aiai-launcher.exe SHA-256 here after verification.
