@@ -1,4 +1,20 @@
-# AIAI Launcher Phase 6
+# AIAI Launcher
+
+## Current State & Resume Pointer
+
+- **Active branch**: `main` (merging `feat/model-dir-migration`; next branch: `feat/nsis-wizard-page`)
+- **Latest base commit**: `b815bfb` (Phase 1 merged) → Phase 2 merge next
+- **Working tree**: Clean after Phase 2 merge (`E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched)
+- **Current phase & exact next unchecked step**: Phase 2 (`feat/model-dir-migration`) verified & merging → Start **Phase 3 (`feat/nsis-wizard-page`)**: upgrade `src-tauri/windows/installer-hooks.nsh` to a native `nsDialogs` pre-install wizard page with Browse + live free-space guard (< 10 GiB warning), rebuild NSIS installer, and run isolated smoke tests in `E:\Temp\aiai-loop-test\`.
+- **Last passing verification**:
+  - `npx.cmd tsc --noEmit`: 0 errors
+  - `npm.cmd run build`: 0 warnings
+  - `cargo test --manifest-path src-tauri\Cargo.toml`: **74 passed, 0 failed, 0 ignored, 0 warnings**
+- **Key decisions / quirks**:
+  - `gguf.rs` uses a 16 MiB bounded prefix reader with zero extra dependencies; skips large token arrays without allocating and handles per-layer `head_count_kv` arrays.
+  - `migration.rs` streams copy to `.migrate.part`, verifies SHA-256 against source bytes, cleans `.migrate.part` on cancel/failure, updates `config.toml` only after all files verify, and **never** deletes source files.
+  - NSIS `/D=<install_dir>` must always be the final unquoted CLI argument on silent installs (`/S /MODELSDIR=<path> /D=<dir>`).
+- **Active blockers**: None.
 
 ## Current Status
 
@@ -50,6 +66,7 @@
 - 2026-12-20 23:05 CET — Phase 2 (`feat/installer-polish`): Added `README.md` (install modes, custom models dir, silent CLI `/D=` ordering rule, non-destructive uninstall) and `load_or_create_ignores_invalid_or_overlapping_installer_marker` test. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
 - 2026-12-20 23:06 CET — Phase 3 (`chore/health-audit`): Fixed remaining hardcoded `E:\AIAI` root in `win32_process::open_web_ui` (now uses active `PortablePaths`) and updated `diagnostics::health_check` to validate external `models_dir` with `check_models_dir` and generic `"Install drive"` disk-space label. `tsc`, `build`, `cargo test` (66 passed, 0 failed, 0 warnings).
 - 2026-12-20 23:10 CET — v0.2.0 Phase 1 (`feat/gguf-vram-parser`): Added bounded zero-dep GGUF v2/v3 header parser (`gguf.rs`) and wired exact per-layer K/V cache math + native `context_length` overflow warning + `gguf_exact`/`heuristic_fallback` indicator into `vram_fit.rs`, `lib.rs`, `types.ts`, and `VramFitBar.tsx`. `tsc`, `build`, `cargo test` (**71 passed**, +5 tests, 0 warnings).
+- 2026-12-20 23:12 CET — v0.2.0 Phase 2 (`feat/model-dir-migration`): Added non-destructive `migration.rs` (overlap validation, live free space check, streaming `.migrate.part` copy + SHA-256 verification, mid-copy cancel cleanup, atomic `config.toml` + `model_path` rewrite, originals preserved), registered `preview_model_migration`/`start_model_migration`/`cancel_model_migration` in `lib.rs`, and added compact relocation UI in `Preferences.tsx`. `tsc`, `build`, `cargo test` (**74 passed**, +3 tests, 0 warnings).
 
 ## Decisions & Gotchas
 
