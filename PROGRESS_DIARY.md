@@ -2,13 +2,18 @@
 
 ## Current State & Resume Pointer
 
-- **Active branch**: `main` (Phase 5 merged; starting Phase 6 full integration sweep & final NSIS build)
-- **Working tree**: Clean after Phase 5 merge (`E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched)
-- **Current phase & exact next unchecked step**: Phase 5 (`chore/release-workflow`) merged → Run **Phase 6**: audit all new code paths for dead code/unused imports/hardcoded `E:\AIAI`, run full `tsc` + `npm run build` + `cargo test` (0 warnings), build final release NSIS installer, record path/size/SHA-256 in `PROGRESS_DIARY.md`, and push `origin/main`.
-- **Last passing verification**:
+- **Active branch**: `main` (all 6 marathon phases merged & verified)
+- **Working tree**: Clean after Phase 6 diary commit (`E:\AIAI` and `E:\AIAI\aiai-launcher.exe` untouched — live SHA-256 unchanged: `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`)
+- **Current phase & exact next unchecked step**: **v0.2.0 marathon complete (Phases 1–6)**. Ready to bump version to `0.2.0` in `Cargo.toml` / `package.json` / `tauri.conf.json` and tag `v0.2.0` to trigger `.github/workflows/release.yml`, or deploy the verified installer manually.
+- **Final NSIS Installer Build (Phase 6)**:
+  - Path: `E:\Antigravity\aiai-launcher\src-tauri\target\release\bundle\nsis\AIAI Launcher_0.1.0_x64-setup.exe`
+  - Size: `2,870,058` bytes (2.74 MiB)
+  - SHA-256: `50661FAB22C296880FFC5A5BE35EBF054C1BE11E46F5C1488ACE8A59F98A964D`
+- **Last passing verification (on `main`)**:
   - `npx.cmd tsc --noEmit`: 0 errors
   - `npm.cmd run build`: 0 warnings
-  - `cargo test --manifest-path src-tauri\Cargo.toml`: **76 passed, 0 failed, 0 ignored, 0 warnings**
+  - `cargo test --manifest-path src-tauri\Cargo.toml`: **76 passed, 0 failed, 0 ignored, 0 warnings** (+10 tests vs `0f35933`)
+  - `npx.cmd tauri build --bundles nsis`: **0 warnings**
 - **Key decisions / quirks**:
   - `gguf.rs` uses a 16 MiB bounded prefix reader with zero extra dependencies; skips large token arrays without allocating and handles per-layer `head_count_kv` arrays.
   - `migration.rs` streams copy to `.migrate.part`, verifies SHA-256 against source bytes, cleans `.migrate.part` on cancel/failure, updates `config.toml` only after all files verify, and **never** deletes source files.
@@ -16,7 +21,7 @@
   - `updates.rs` compares strict semver (`parse_semver`/`is_newer_semver`, stable > prerelease, never recommends prerelease over stable) and surfaces non-intrusive update banner in `App.tsx` with release notes link + SHA-256 display (no auto-install).
   - `.github/workflows/ci.yml` and `release.yml` pin Node 24 action SHAs (`checkout@v7.0.1`, `upload-artifact@v7.0.2`); `release.yml` defaults `workflow_dispatch` to `dry_run: true` and publishes draft releases on `v*` tags.
   - NSIS `/D=<install_dir>` must always be the final unquoted CLI argument on silent installs (`/S /MODELSDIR=<path> /D=<dir>`).
-- **Active blockers**: `github.com:443` had a transient timeout earlier; retrying `git push origin main` in Phase 6.
+- **Active blockers**: None (see final push status below).
 
 ## Current Status
 
@@ -72,6 +77,7 @@
 - 2026-12-20 23:16 CET — v0.2.0 Phase 3 (`feat/nsis-wizard-page`): Upgraded `installer-hooks.nsh` to pre-extraction `nsDialogs` Model Storage wizard page with Browse, live `${DriveSpace}` free-space warning (< 10 GiB), overlap validation, silent `/MODELSDIR=` support, and upgrade/uninstall preservation. Rebuilt NSIS installer (`A3A84296C9B7C589098D579589FA2048C7418EEA2D23FF112D0F273B82FCF046`, 0 warnings) and passed all isolated smoke tests in `E:\Temp\aiai-loop-test\`.
 - 2026-12-20 23:18 CET — v0.2.0 Phase 4 (`feat/launcher-updates`): Added `LauncherUpdateInfo`, strict semver comparison (`parse_semver`/`is_newer_semver`), `match_launcher_installer_asset`, offline/rate-limit handling in `updates.rs`, and non-intrusive update banner with Release Notes link & SHA-256 in `App.tsx`. `tsc`, `build`, `cargo test` (**76 passed**, +2 tests, 0 warnings).
 - 2026-12-20 23:19 CET — v0.2.0 Phase 5 (`chore/release-workflow`): Added `.github/workflows/ci.yml` (PR/main verification) and `.github/workflows/release.yml` (`v*` tag + `workflow_dispatch` dry-run NSIS bundling, `SHA256.txt`, draft GitHub Release), documented CI/Release flow in `README.md`, validated workflow YAML.
+- 2026-12-20 23:22 CET — v0.2.0 Phase 6 (Full Integration Sweep): Audited all new paths (zero hardcoded `E:\AIAI` in runtime code, 0 warnings), verified `tsc`, `build`, `cargo test` (**76 passed, 0 failed, 0 warnings**), and built final NSIS installer (`2,870,058` bytes, SHA-256 `50661FAB22C296880FFC5A5BE35EBF054C1BE11E46F5C1488ACE8A59F98A964D`). `E:\AIAI` untouched.
 
 ## Decisions & Gotchas
 
