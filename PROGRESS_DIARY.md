@@ -31,6 +31,7 @@ Slices 1–7 implemented. Slice 8 Windows verification passed on 89246036e9a8847
 - 2026-12-20 05:31 CET — Audit Medium #4 fixed on fix/phase6-audit. Files: diagnostics.rs server.rs lib.rs, PROGRESS_DIARY.md. `cargo test` passed (50 passed, 0 failed, 0 warnings).
 - 2026-12-20 19:29 CET — Audit Medium #5 fixed on fix/phase6-audit. Files: config.rs fast_download.rs server.rs, PROGRESS_DIARY.md. `cargo test` passed (53 passed, 0 failed, 0 warnings).
 - 2026-12-20 19:31 CET — Audit Medium #6 fixed on fix/phase6-audit. Files: fast_download.rs hf_importer.rs server.rs, PROGRESS_DIARY.md. `cargo test` passed (53 passed, 0 failed, 0 warnings).
+- 2026-12-20 19:32 CET — Audit Medium #7 fixed on fix/phase6-audit. Files: fast_download.rs, PROGRESS_DIARY.md. `cargo test` passed (54 passed, 0 failed, 0 warnings).
 
 ## Decisions & Gotchas
 
@@ -55,6 +56,7 @@ Slices 1–7 implemented. Slice 8 Windows verification passed on 89246036e9a8847
 - Audit Medium #4 (custom secrets CLI scrubber): `redact_cli_args` masks `--api-key`, `--hf-token`, `--token`, and `--access-token` in both space and `=` forms (case-insensitive flag match). `redact_cli_args_with_config` also runs `diagnostics::redact` (longest-first replacement) across all args and the final Debug Summary.
 - Audit Medium #5 (raw error/log redaction): `config.rs` reports only safe line/column locations on TOML parse errors (never quoting raw lines). `fast_download.rs` strips URLs/query tokens via `safe_http_err`/`strip_urls`. `server.rs` pipes child stdout/stderr through `pipe_redacted_stream` (with rolling overlap buffer for split secrets) and redacts crash-tail/log-tail reads.
 - Audit Medium #6 (cancel stall / publish after cancel): `fast_download.rs` races probe and worker header sends against `cancel.changed()`. `hf_importer.rs` adds `finalize_and_verify_part_with_cancel` and checks cancellation before hashing and before `fs::rename`. `server.rs` cleanup now includes `.part.meta.json.tmp` and surfaces non-`NotFound` removal errors in `last_status_note`.
+- Audit Medium #7 (mid-download range fallback): `fast_download.rs` wraps attempts in a retry-once loop returning `FetchError::RetryFull` on ignored/malformed ranges (200 or mismatched `Content-Range`). Peers finish/drop before staging files are cleared and the download restarts from 0 as a single length-checked GET. Auth errors and cancellations are never retried.
 
 ## Known Issues / Broken State
 

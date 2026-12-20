@@ -103,6 +103,33 @@ fn load(path: &Path, source: &str, total: u64, n: usize) -> Option<Progress> {
     (p.source == source && p.total == total && p.offsets.len() == n).then_some(p)
 }
 
+#[derive(Debug, PartialEq)]
+enum FetchError {
+    RetryFull,
+    Fatal(String),
+}
+
+impl From<String> for FetchError {
+    fn from(s: String) -> Self {
+        Self::Fatal(s)
+    }
+}
+
+fn is_valid_range_response(status: u16, content_range: Option<&str>, pos: u64, end: u64, size: u64) -> bool {
+    let expected = format!("bytes {pos}-{}/{size}", end - 1);
+    status == 206 && content_range == Some(expected.as_str())
+}
+
+fn is_range_fallback_needed(status: u16, content_range: Option<&str>, pos: u64, end: u64, size: u64) -> bool {
+    // Only trigger full fallback on ignored/malformed range responses (e.g. 200 or bad 206).
+    // Never fall back on auth errors (401/403) or other HTTP errors.
+    if status == 200 || status == 206 {
+        !is_valid_range_response(status, content_range, pos, end, size)
+    } else {
+        false
+    }
+}
+
 pub async fn fetch(
     url: &str,
     part: &Path,
@@ -152,7 +179,6 @@ pub async fn fetch(
                 .get(ACCEPT_RANGES)
                 .is_some_and(|v| v == "bytes"),
     );
-    let segmented = spans.len() > 1;
     let etag = probe
         .headers()
         .get(ETAG)
@@ -160,7 +186,6 @@ pub async fn fetch(
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    let has_validator = can_resume(segmented, identity, &etag);
     let source = format!("{url}|{}|{etag}", identity.trim());
     drop(probe);
     let meta = meta_path_for(part);
@@ -169,121 +194,210 @@ pub async fn fetch(
             return Err("Unexpected download destination".into());
         }
     }
-    let old = load(&meta, &source, size, spans.len()).filter(|p| {
-        has_validator
-            && fs::metadata(part).is_ok_and(|m| m.len() == size)
-            && p.offsets
-                .iter()
-                .zip(&spans)
-                .all(|(o, (a, b))| o >= a && o <= b)
-    });
-    if old.is_none() {
-        let _ = fs::remove_file(&meta);
-        let _ = fs::remove_file(meta.with_extension("json.tmp"));
-    }
-    let offsets: Vec<_> = spans
-        .iter()
-        .enumerate()
-        .map(|(i, (a, _))| AtomicU64::new(old.as_ref().map_or(*a, |p| p.offsets[i])))
-        .collect();
-    let file = Arc::new(
-        fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(old.is_none())
-            .open(part)
-            .map_err(err)?,
-    );
-    file.set_len(size).map_err(err)?;
-    let start = Instant::now();
-    let received = AtomicU64::new(0);
-    let workers=spans.iter().zip(&offsets).map(|(&(_,end),offset)|{
- let mut req=request(&client,edge.clone(),&opts.hf_token);
- let mut pos=offset.load(Relaxed);
- let file=file.clone(); let received=&received;let mut stop=cancel.clone();
- async move{
- if pos==end{return Ok::<(),String>(())}
- if segmented{req=req.header(RANGE,format!("bytes={pos}-{}",end-1));}
- let mut response=tokio::select!{r=req.send()=>r.map_err(safe_http_err)?.error_for_status().map_err(safe_http_err)?,_=stop.changed()=>return Err("Cancelled".into())};
- if segmented && (response.status().as_u16()!=206||response.headers().get(CONTENT_RANGE).and_then(|h|h.to_str().ok())!=Some(format!("bytes {pos}-{}/{size}",end-1).as_str())){return Err("Invalid CDN byte range".into())}
- let mut block=Vec::with_capacity(524288);
- loop{
- if *stop.borrow(){return Err("Cancelled".into())}
- let chunk=tokio::select!{r=response.chunk()=>r.map_err(safe_http_err)?,_=stop.changed()=>return Err("Cancelled".into())};
- if let Some(ref data)=chunk{
- let bytes=received.fetch_add(data.len() as u64,Relaxed)+data.len() as u64;
- if opts.download_bandwidth_mbps>0{
- let wait=Duration::from_secs_f64(bytes as f64/(125000.*opts.download_bandwidth_mbps as f64)).saturating_sub(start.elapsed());
- if !wait.is_zero(){tokio::select!{_=tokio::time::sleep(wait)=>{},_=stop.changed()=>return Err("Cancelled".into())}}
- }
- block.extend_from_slice(data);
- if block.len()<524288{continue}
- }
- let len=block.len() as u64;
- if len>end-pos{return Err("Oversized response".into())}
- let f=file.clone();
- block=tokio::task::spawn_blocking(move||{
- let mut n=0;
- while n<block.len(){let written=f.seek_write(&block[n..],pos+n as u64).map_err(err)?;if written==0{return Err("Short write".to_string())}n+=written;}
- block.clear();Ok(block)
- }).await.map_err(err)??;
- pos+=len;offset.store(pos,Relaxed);
- if chunk.is_none(){break}
- }
- if pos!=end{return Err("Incomplete response".into())}Ok(())
- }});
-    let all = futures_util::future::join_all(workers);
-    tokio::pin!(all);
-    let mut tick = tokio::time::interval(Duration::from_millis(200));
-    let mut last = (Instant::now(), 0);
-    let mut count = 0;
+    let mut use_spans = spans;
+    let mut retried_full = false;
     loop {
-        let result = tokio::select! {r=&mut all=>Some(r),_=tick.tick()=>None};
-        let state = Progress {
-            source: source.clone(),
-            total: size,
-            offsets: offsets.iter().map(|v| v.load(Relaxed)).collect(),
-        };
-        let done = state
-            .offsets
-            .iter()
-            .zip(&spans)
-            .map(|(o, (a, _))| o - a)
-            .sum();
-        let active = state
-            .offsets
-            .iter()
-            .zip(&spans)
-            .filter(|(o, (_, b))| *o < b)
-            .count();
-        let bytes = received.load(Relaxed);
-        report(
-            done,
-            size,
-            (bytes - last.1) as f64 / 1048576. / last.0.elapsed().as_secs_f64().max(0.001),
-            active,
-        );
-        last = (Instant::now(), bytes);
-        if count % 5 == 0 || result.is_some() {
-            let f_sync = file.clone();
-            tokio::task::spawn_blocking(move || f_sync.sync_data())
-                .await
-                .map_err(err)?
-                .map_err(err)?;
-            save(&meta, &state)?
+        let segmented = use_spans.len() > 1;
+        let has_validator = can_resume(segmented, identity, &etag);
+        let old = load(&meta, &source, size, use_spans.len()).filter(|p| {
+            has_validator
+                && fs::metadata(part).is_ok_and(|m| m.len() == size)
+                && p.offsets
+                    .iter()
+                    .zip(&use_spans)
+                    .all(|(o, (a, b))| o >= a && o <= b)
+        });
+        if old.is_none() {
+            let _ = fs::remove_file(&meta);
+            let _ = fs::remove_file(meta.with_extension("json.tmp"));
         }
-        count += 1;
-        if let Some(results) = result {
-            for r in results {
-                r?
+        let offsets: Vec<_> = use_spans
+            .iter()
+            .enumerate()
+            .map(|(i, (a, _))| AtomicU64::new(old.as_ref().map_or(*a, |p| p.offsets[i])))
+            .collect();
+        let file = Arc::new(
+            fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(old.is_none())
+                .open(part)
+                .map_err(err)?,
+        );
+        file.set_len(size).map_err(err)?;
+        let start = Instant::now();
+        let received = AtomicU64::new(0);
+        let workers = use_spans.iter().zip(&offsets).map(|(&(_, end), offset)| {
+            let mut req = request(&client, edge.clone(), &opts.hf_token);
+            let mut pos = offset.load(Relaxed);
+            let file = file.clone();
+            let received = &received;
+            let mut stop = cancel.clone();
+            async move {
+                if pos == end {
+                    return Ok::<(), FetchError>(());
+                }
+                if segmented {
+                    req = req.header(RANGE, format!("bytes={pos}-{}", end - 1));
+                }
+                let mut response = tokio::select! {
+                    r = req.send() => r.map_err(safe_http_err)?.error_for_status().map_err(safe_http_err)?,
+                    _ = stop.changed() => return Err(FetchError::Fatal("Cancelled".into())),
+                };
+                if segmented {
+                    let status = response.status().as_u16();
+                    let cr = response.headers().get(CONTENT_RANGE).and_then(|h| h.to_str().ok());
+                    if is_range_fallback_needed(status, cr, pos, end, size) {
+                        return Err(FetchError::RetryFull);
+                    }
+                    if !is_valid_range_response(status, cr, pos, end, size) {
+                        return Err(FetchError::Fatal("Invalid CDN byte range".into()));
+                    }
+                }
+                let mut block = Vec::with_capacity(524288);
+                loop {
+                    if *stop.borrow() {
+                        return Err(FetchError::Fatal("Cancelled".into()));
+                    }
+                    let chunk = tokio::select! {
+                        r = response.chunk() => r.map_err(safe_http_err)?,
+                        _ = stop.changed() => return Err(FetchError::Fatal("Cancelled".into())),
+                    };
+                    if let Some(ref data) = chunk {
+                        let bytes = received.fetch_add(data.len() as u64, Relaxed) + data.len() as u64;
+                        if opts.download_bandwidth_mbps > 0 {
+                            let wait = Duration::from_secs_f64(
+                                bytes as f64 / (125000. * opts.download_bandwidth_mbps as f64),
+                            )
+                            .saturating_sub(start.elapsed());
+                            if !wait.is_zero() {
+                                tokio::select! {
+                                    _ = tokio::time::sleep(wait) => {},
+                                    _ = stop.changed() => return Err(FetchError::Fatal("Cancelled".into())),
+                                }
+                            }
+                        }
+                        block.extend_from_slice(data);
+                        if block.len() < 524288 {
+                            continue;
+                        }
+                    }
+                    let len = block.len() as u64;
+                    if len > end - pos {
+                        return Err(FetchError::Fatal("Oversized response".into()));
+                    }
+                    let f = file.clone();
+                    block = tokio::task::spawn_blocking(move || {
+                        let mut n = 0;
+                        while n < block.len() {
+                            let written = f.seek_write(&block[n..], pos + n as u64).map_err(err)?;
+                            if written == 0 {
+                                return Err("Short write".to_string());
+                            }
+                            n += written;
+                        }
+                        block.clear();
+                        Ok(block)
+                    })
+                    .await
+                    .map_err(err)??;
+                    pos += len;
+                    offset.store(pos, Relaxed);
+                    if chunk.is_none() {
+                        break;
+                    }
+                }
+                if pos != end {
+                    return Err(FetchError::Fatal("Incomplete response".into()));
+                }
+                Ok(())
             }
-            if *cancel.borrow_and_update() {
+        });
+        let all = futures_util::future::join_all(workers);
+        tokio::pin!(all);
+        let mut tick = tokio::time::interval(Duration::from_millis(200));
+        let mut last = (Instant::now(), 0);
+        let mut count = 0;
+        let retry_full = loop {
+            let result = tokio::select! {r=&mut all=>Some(r),_=tick.tick()=>None};
+            let state = Progress {
+                source: source.clone(),
+                total: size,
+                offsets: offsets.iter().map(|v| v.load(Relaxed)).collect(),
+            };
+            let done = state
+                .offsets
+                .iter()
+                .zip(&use_spans)
+                .map(|(o, (a, _))| o - a)
+                .sum();
+            let active = state
+                .offsets
+                .iter()
+                .zip(&use_spans)
+                .filter(|(o, (_, b))| *o < b)
+                .count();
+            let bytes = received.load(Relaxed);
+            report(
+                done,
+                size,
+                (bytes - last.1) as f64 / 1048576. / last.0.elapsed().as_secs_f64().max(0.001),
+                active,
+            );
+            last = (Instant::now(), bytes);
+            if count % 5 == 0 || result.is_some() {
+                let f_sync = file.clone();
+                tokio::task::spawn_blocking(move || f_sync.sync_data())
+                    .await
+                    .map_err(err)?
+                    .map_err(err)?;
+                save(&meta, &state)?
+            }
+            count += 1;
+            if let Some(results) = result {
+                let mut need_fallback = false;
+                let mut first_fatal: Option<String> = None;
+                for r in results {
+                    match r {
+                        Ok(()) => {}
+                        Err(FetchError::RetryFull) => need_fallback = true,
+                        Err(FetchError::Fatal(msg)) => {
+                            if first_fatal.is_none() {
+                                first_fatal = Some(msg);
+                            }
+                        }
+                    }
+                }
+                if let Some(msg) = first_fatal {
+                    if msg == "Cancelled" {
+                        return Err(msg);
+                    }
+                    if !need_fallback {
+                        return Err(msg);
+                    }
+                }
+                if need_fallback {
+                    break true;
+                }
+                if *cancel.borrow_and_update() {
+                    return Err("Cancelled".into());
+                }
+                file.sync_all().map_err(err)?;
+                fs::remove_file(&meta).map_err(err)?;
+                return Ok(());
+            }
+        };
+        drop(file);
+        if retry_full && !retried_full {
+            if *cancel.borrow() {
                 return Err("Cancelled".into());
             }
-            file.sync_all().map_err(err)?;
-            fs::remove_file(meta).map_err(err)?;
-            return Ok(());
+            remove_staging_files(part);
+            use_spans = vec![(0, size)];
+            retried_full = true;
+            continue;
         }
+        return Err("Invalid CDN byte range".into());
     }
 }
 #[test]
@@ -308,6 +422,16 @@ fn resume_metadata() {
     assert_eq!(load(&file, "b", 10, 2), None);
     assert_eq!(load(&file, "a", 10, 2), Some(state));
     fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn mid_download_range_fallback_rules() {
+    assert!(!is_range_fallback_needed(206, Some("bytes 0-99/200"), 0, 100, 200));
+    assert!(is_range_fallback_needed(200, None, 0, 100, 200));
+    assert!(is_range_fallback_needed(206, Some("bytes 0-50/200"), 0, 100, 200));
+    assert!(is_range_fallback_needed(206, None, 0, 100, 200));
+    assert!(!is_range_fallback_needed(401, None, 0, 100, 200));
+    assert!(!is_range_fallback_needed(403, None, 0, 100, 200));
 }
 
 #[test]
