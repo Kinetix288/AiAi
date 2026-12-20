@@ -400,7 +400,7 @@ pub async fn inspect_hf_repo(
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("AIAI-Launcher/0.1.0")
+        .user_agent(concat!("AIAI-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
 

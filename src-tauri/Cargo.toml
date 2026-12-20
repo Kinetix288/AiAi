@@ -1,6 +1,6 @@
 [package]
 name = "aiai-launcher"
-version = "0.1.0"
+version = "0.2.0"
 description = "Portable Windows 11 launcher and tray controller for llama-server (ROCm/HIP)"
 edition = "2021"
 
