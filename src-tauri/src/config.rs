@@ -635,6 +635,29 @@ fn load_or_create_applies_installer_models_dir_marker_once() {
 }
 
 #[test]
+fn load_or_create_ignores_invalid_or_overlapping_installer_marker() {
+    let dir = std::env::temp_dir().join(format!("aiai_inst_bad_marker_{}", rand::random::<u64>()));
+    let root = dir.join("app");
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+
+    // 1. Overlapping cache directory -> falls back to default <root>\models and removes marker
+    let marker = cache.join("install_models_dir.txt");
+    std::fs::write(&marker, cache.to_string_lossy().as_bytes()).unwrap();
+    let paths = PortablePaths::from_root(root.clone());
+    let cfg = AppConfig::load_or_create(&paths).unwrap();
+    assert_eq!(cfg.general.models_dir, root.join("models").to_string_lossy());
+    assert!(!marker.exists(), "invalid marker must still be cleaned up");
+
+    // 2. Relative/traversal marker after config.toml exists -> existing config is preserved
+    std::fs::write(&marker, "..\\outside").unwrap();
+    let cfg2 = AppConfig::load_or_create(&paths).unwrap();
+    assert_eq!(cfg2.general.models_dir, root.join("models").to_string_lossy());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn malformed_toml_error_does_not_leak_secret_line() {
     let dir = std::env::temp_dir().join(format!("aiai_bad_toml_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
