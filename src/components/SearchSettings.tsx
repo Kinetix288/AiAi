@@ -33,7 +33,7 @@ export function SearchSettings({ server }: { server: ServerSnapshot }) {
     try {
       if (action === "check") {
         await invoke("check_search_tool")
-        setNote("The running server returned results. Open Chat and use searxng_search.")
+        setNote("The running server returned results. Search, article reading and quote checks are registered.")
       } else if (action === "restart") {
         await invoke("restart_server")
         setChanged(false)
@@ -61,7 +61,7 @@ export function SearchSettings({ server }: { server: ServerSnapshot }) {
 
   return <details className="editor search-settings">
     <summary>Web search · SearXNG {invalidFile ? "· Check settings" : saved ? "· Configured" : "· Off"}</summary>
-    <p>Give Llama Chat a search tool. Queries travel over HTTP to your server and on to its search engines. Both tests search for “SearXNG”.</p>
+    <p>Queries travel over HTTP to your SearXNG server and its search engines. Article reading and quote checks connect directly to public HTTPS sites, which can see your IP. Both tests search for “SearXNG”.</p>
     <div className="row">
       <label>Server IP<input placeholder="192.168.1.10" autoComplete="off" disabled={busy}
         value={ip} onChange={e => setIp(e.target.value)} /></label>

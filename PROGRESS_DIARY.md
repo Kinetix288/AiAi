@@ -2,6 +2,13 @@
 
 ## Current State & Resume Pointer
 
+- **Current build** - `feat/searxng-mcp` based on GitHub main `2fe0d0c`. Use `E:\workspace\release020\Search Preview\aiai-launcher.exe` (8,498,688 bytes, SHA-256 `261FA7942702B7A4F308928B10C9FF12755F8D507F4B6621ED81151075EF150F`). Older preview paths below are historical. The live installation was untouched.
+- **Research tools** - Search has calendar ranges and separates undated candidates for filtered queries. Fetch reads paginated public HTTPS HTML with publication metadata. Verify checks a verbatim quote with context. The default UI system message requests date checks, supporting quotes and uncertainty. Saved UI settings and custom command flags may override it. Direct HTTPS requests disclose the client IP to the publisher.
+- **Verification** - TypeScript, Vite, optimized build, mocked Edge 45/45, offline MCP smoke and actual Qwen inference passed. llama-server exposed all three tools and the default instructions in /props. Rust 92/93 including all four article tests. Windows denied mklink /J in the existing junction test. Sandbox socket restrictions prevented a live TrueNAS and publisher test.
+- **Next** - Start a new chat, check the tool history against an accessible dated article and compare a real passage with an invented one. No release tag or main merge.
+
+## Earlier recovery handoff
+
 - **Recovery build** - Local `feat/searxng-mcp`, `E:\workspace\release020\Search Preview\aiai-launcher-recovery.exe` (SHA-256 `34C8D24F44B34DBF344BEDE125DAA0C809B775D2461B650EFCE9C28C8773085F`). Exit earlier tray instances before opening this build. No live deployment, config edits, installer, push or tag change.
 - **Two startup failures** - Restored missing .kpack, hipblaslt and rocblas folders in the preview. Verified 1,070 runtime files by SHA-256. Safe Fallback now uses one slot and F16 V with Q8_0 K. Explicit Flash Attention off overrides incompatible quantized V flags in assembled commands.
 - **Evidence** - Direct offline llama-server tests with the original split Qwen4 35B GGUF reached healthy and produced four tokens on both normal and fallback arguments. Both registered searxng_search using the new executable. Mock search round trip passed. Optimized build passed. Rust 88/89, only the existing denied mklink /J test failed. Live launcher SHA-256 unchanged.

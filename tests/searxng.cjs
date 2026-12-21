@@ -21,6 +21,14 @@ async function test() {
   const models = path.join(root, "empty");
   fs.mkdirSync(models);
   const fixture = http.createServer((req, res) => {
+    if (req.url === "/search?q=week&format=json&time_range=month") {
+      const now = new Date();
+      return res.end(JSON.stringify({results:[
+        {url:"https://example.org/stale",publishedDate:"2000-01-01"},
+        {url:"https://example.org/unknown"},
+        {url:"https://example.org/current",publishedDate:now.toISOString()},
+      ]}));
+    }
     if (req.url !== "/search?q=foo+%26+bar&format=json") return res.writeHead(400).end();
     res.setHeader("Content-Type", "application/json");
     res.end(JSON.stringify({ results: [{ title: "Test", content: "fixture", url: "https://example.org" }] }));
@@ -49,15 +57,24 @@ async function test() {
       }
       await wait(100);
     }
-    assert(tools?.some(t => t.type === "mcp" && t.mcp_server === "searxng" && t.tool === "searxng_search"),
-      "llama-server did not register searxng_search");
-    const reply = await fetch(url, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tool: "searxng_search", params: { query: "foo & bar" } }),
-      signal: AbortSignal.timeout(22000),
-    });
-    const data = await reply.json();
+    for (const name of ["searxng_search","searxng_fetch","searxng_verify"]) {
+      assert(tools?.some(t => t.type === "mcp" && t.mcp_server === "searxng" && t.tool === name),
+        "llama-server did not register " + name);
+    }
+    async function call(tool, params) {
+      const reply = await fetch(url, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({tool, params}), signal: AbortSignal.timeout(22000),
+      });
+      return reply.json();
+    }
+    const data = await call("searxng_search", {query:"foo & bar"});
     assert.equal(JSON.parse(data.plain_text_response).results[0].snippet, "fixture");
+    const week = JSON.parse((await call("searxng_search", {query:"week",time_range:"week"})).plain_text_response);
+    assert.deepEqual(week.results.map(r => r.url), ["https://example.org/current"]);
+    assert.equal(week.undated_candidates[0].url, "https://example.org/unknown");
+    const refused = await call("searxng_fetch", {url:"https://127.0.0.1/"});
+    assert.match(JSON.stringify(refused), /public HTTPS/);
     console.log("PASS: llama-server -> AiAi MCP -> mock SearXNG -> llama-server");
   } finally {
     if (child?.pid && child.exitCode === null) {

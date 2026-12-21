@@ -1,3 +1,4 @@
+mod article;
 pub mod benchmark;
 pub mod config;
 pub mod defender;

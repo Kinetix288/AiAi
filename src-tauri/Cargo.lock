@@ -33,6 +33,7 @@ name = "aiai-launcher"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "dom_query",
  "futures-util",
  "hex",
  "rand 0.8.8",
@@ -966,6 +967,7 @@ dependencies = [
  "cssparser",
  "foldhash",
  "html5ever",
+ "memchr",
  "precomputed-hash",
  "selectors",
  "tendril",
