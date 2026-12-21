@@ -9,6 +9,7 @@ pub mod gguf;
 pub mod hf_importer;
 pub mod icons;
 pub mod logs;
+pub mod mcp;
 pub mod migration;
 pub mod models;
 pub mod paths;
@@ -396,6 +397,9 @@ pub fn run(
         .manage(Arc::clone(&manager))
         .invoke_handler(tauri::generate_handler![
             dashboard_ready,
+            mcp::get_searxng,
+            mcp::set_searxng,
+            mcp::check_search_tool,
             get_snapshot,
             open_web_ui,
             wake_or_load,

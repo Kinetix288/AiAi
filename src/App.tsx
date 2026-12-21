@@ -617,7 +617,7 @@ export default function App() {
             <Diagnostics error={handleError} />
           </details>
         )}
-        <Preferences visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
+        <Preferences server={snap} visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
         {/* Active Tab View */}
         {activeTab === "console" && (
           <div className="launch-view">

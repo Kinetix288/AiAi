@@ -618,11 +618,16 @@ impl ServerManager {
             .open(&log_pair.err_path)
             .map_err(|e| format!("Failed to open stderr log: {}", e))?;
 
-        let args = if use_fallback {
+        let mut args = if use_fallback {
             safe_launch_args(&cfg, &model_cfg, &self.paths)
         } else {
             assemble_server_args(&cfg, &model_cfg, &cfg.active.preset, false, &self.paths)
         };
+
+        if let Err(e) = crate::mcp::configure(&self.paths, &mut args) {
+            self.set_error_state(&app, None, e.clone(), Vec::new());
+            return Err(e);
+        }
 
         let job = match JobGuard::new() {
             Ok(j) => j,

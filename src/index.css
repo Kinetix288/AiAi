@@ -218,3 +218,8 @@ progress::-webkit-progress-value {background:var(--accent)}
 @media (max-height:740px) {
   .workspace {--inset:16px;--gap:12px;padding-block:18px}
 }
+
+.search-settings p {color:var(--secondary);line-height:1.55;margin:6px 0;overflow-wrap:anywhere}
+.search-settings p[role=alert] {color:var(--danger)}
+.search-settings label {display:grid;gap:5px;color:var(--secondary);max-width:100%}
+.search-settings input {min-width:0;max-width:100%}

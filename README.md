@@ -28,6 +28,21 @@ The Dashboard shows estimated weights, vision, KV cache and ROCm overhead. The l
 
 Watch for a warning when the requested context exceeds the model's native context. **Fit Context to VRAM** selects a standard context tier. Check actual GPU use after loading.
 
+## Web search with SearXNG
+
+Use a tool-capable model such as Qwen Instruct, its tool-aware chat template (normally with `--jinja`), and a llama.cpp build supporting `--mcp-servers-json`. Keep llama-server on localhost. SearXNG can run on a different machine on your private network. Its HTTP `/search` API must allow JSON.
+
+1. Open **Preferences > Web search**. Enter the private IPv4 address and HTTP port of SearXNG. For example, enter `192.168.1.10` and `8080` separately.
+2. Select **Test & Save**. AiAi queries SearXNG for "SearXNG" before replacing the saved endpoint. For HTTP 403, check access rules and include `json` alongside `html` in the SearXNG `search.formats` setting.
+3. Launch the model or restart llama-server after finishing any active conversation. When ready, choose **Check running tool**. This sends the same test through the current llama-server and requires at least one result. A running process keeps its previous endpoint until restarted.
+4. Open **Chat**. Enable MCP and browser tools in Llama Chat settings if needed, select `searxng_search` and approve calls when prompted. Try "Use searxng_search to find the newest TrueNAS release and cite the official URL." Other API clients must support tool calls and handle their execution.
+
+**Privacy and scope.** Queries travel over unencrypted HTTP to your trusted server and may be forwarded to its engines. Avoid secrets and treat web snippets as untrusted. AiAi returns at most five titles, URLs and snippets. It does not retrieve the linked pages. **Disable** removes the saved endpoint. Stop or restart llama-server to unload the tool.
+
+AiAi saves only `{"ip":"192.168.1.10","port":8080}` in `searxng.json` beside the portable config. At launch it generates MCP JSON in memory, using this same executable in stdio mode. No additional TrueNAS service, browser proxy, Node installation or hand-written MCP configuration is required. LAN-mode launches and profiles with explicit MCP flags skip managed search. This integration handles SearXNG only.
+
+To smoke test with no model or internet access, point `TEMP`, `TMP` and `TMPDIR` at a scratch folder and run `node tests/searxng.cjs <isolated-launcher-exe> <isolated-llama-server-exe>`. The test starts an offline router and a loopback SearXNG fixture on temporary ports.
+
 ## Relocate models
 
 1. Open **Preferences → Model Storage Relocation**. Enter a new absolute folder outside the current model tree and select **Preview**.

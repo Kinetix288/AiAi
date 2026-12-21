@@ -20,6 +20,8 @@ models/
 # Portable Runtime Data, Logs & Secrets
 config.toml
 config.toml.tmp
+searxng.json
+searxng-*.tmp
 config.backup.toml
 cache/
 logs/

@@ -2,6 +2,14 @@
 
 ## Current State & Resume Pointer
 
+- **Branch** — Local `feat/searxng-mcp` in `E:\workspace\release020\repo`. The baseline tree matches GitHub main 2fe0d0c, with different local commit history. No push, merge, installer rebuild, tag change or live deployment.
+- **Search** — Preferences > Web search accepts a private IPv4 address and HTTP port. Test & Save checks the SearXNG JSON API. AiAi stores the endpoint in portable searxng.json and generates inline MCP JSON on local launches. Its stdio child starts before tray initialization and exposes only search. Explicit MCP flags take priority. LAN launches skip managed search.
+- **Verification** — TypeScript and Vite passed. Headless Edge mocked layout passed 45/45, including nine expanded search panels. Rust passed 85/86 including all four MCP tests. The sandbox denied mklink /J in the existing paths junction test before its assertion. Optimized stdio adapter handled 403, refused redirects and rejected invalid JSON. Live executable SHA-256 remained `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`.
+- **Preview** — `E:\workspace\release020\Search Preview` contains a separate release-mode executable and copied llama-server runtime with no user config or models. `tests/searxng.cjs` passed against this copy in offline router mode with a loopback fixture. No user model or TrueNAS connection used.
+- **Next** — Verify the real private endpoint and tool-enabled Qwen template in Llama Chat. Use Check running tool after restarting the local server. Re-run the full suite with Windows junction permissions before release.
+
+## Previous UI handoff
+
 - **Integration** — Approved UI merged into GitHub `main` at `2ed6aae` on 2026-12-21. GitHub `feat/ui-modern-overhaul` at `5744b54` has the same tree as local `a1886e9`. The published v0.2.0 tag stays at `6761e91`. No deployment.
 - **Release** — GitHub marked v0.2.0 Latest on 2026-12-21. CI 50693435325 and release 50694714740 passed (82 Rust tests). The published asset digest matches the fixed build, 2,873,451 bytes, SHA-256 `9CD6247A360F2855AC87F37E5E0F6D696BD7367A05335FA83364FB8A110DC593`. This replaces the earlier local candidate. GitHub uses AIAI.Launcher in the asset name while the notes and checksum file use a space.
 - **UI decisions** — Replace the horizontal control strips and repeated chat action with a sidebar, a single title-bar chat action, one launch/stop action and a preset selector. Keep estimated fit visible. Show measured GPU data only when available. Put benchmarks, diagnostics, command previews and storage maintenance behind disclosures. Group downloads and appearance. Theme tokens use matte surfaces, one softened user accent, semantic warning colors and reduced motion.
