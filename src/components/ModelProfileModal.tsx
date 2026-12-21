@@ -213,6 +213,7 @@ export function ModelProfileModal({
 
 <div className="tools row"><label>Note <input value={profile.note} maxLength={120} onChange={e=>setProfile({...profile,note:e.target.value})}/></label>
 <label>HF repo <input placeholder="owner/repo" value={profile.hf_repo} onChange={e=>setProfile({...profile,hf_repo:e.target.value})}/></label></div>
+{profile.memory && <p className="setting-label">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
 <VisualFlagEditor label="Base arguments" model={model} args={profile.base_args} change={base_args=>setProfile({...profile,base_args})}/>
 <VisualFlagEditor label="Extra arguments" model={model} args={profile.extra_args} change={extra_args=>setProfile({...profile,extra_args})}/>
 

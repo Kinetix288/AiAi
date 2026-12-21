@@ -40,6 +40,18 @@ Keep the runtime's support folders beside the DLLs when preparing a portable ins
 
 If the runtime reports that a quantized V cache requires Flash Attention, try **Restart with Safe Fallback**. It uses a 16,384-token context, one slot, Q8_0 keys and F16 values with Flash Attention off. Saved profiles stay intact. For normal launches with Flash Attention explicitly off, AiAi also substitutes F16 for a quantized V cache. If a driver disables Flash Attention automatically, choose F16 in the model profile.
 
+## Memory and context
+
+In **Preferences > Memory & context**, select a window for the active model, save and restart the server. Performance uses 16K tokens, Balanced 32K and Long context 64K. Select up to 128K manually if the model and hardware allow it. The dashboard shows slot usage when the server reports it. An idle slot can still contain the last prompt.
+
+Each profile uses a single slot with Q8 keys, F16 values and GPU offload. System RAM for active KV can free VRAM at a large speed cost. **Restore model defaults** removes the override across presets. Recovery launches ignore memory overrides.
+
+The 2 GiB RAM prompt cache and optional experimental SSD cache reuse repeated input. Neither increases the active token limit. SSD caching requires a compatible runtime and a RAM cache. The server evicts older entries at the configured disk limit. A 32 GiB limit allows growth to that size. Keep enough free space for other applications.
+
+Managed search requests automatic compaction and asks the model to retain URLs, dates, passages and unresolved questions. Check the original article if details matter. To reuse sources across chats, enable **Remember up to 100 verified passages** and allow `searxng_recall` in Chat. Search by evidence ID or keywords. Only matched passages qualify. Recall returns up to three historical matches, which may be outdated.
+
+SSD prompts and source recall are off by default. Local files in `cache/prompts` and `cache/evidence` can contain sensitive text. Sources are shared across models with recall enabled. Turning these options off leaves saved files in place. Stop the server and use **Clear saved data** to remove recognized prompts and sources for all models.
+
 ## Web search with SearXNG
 
 Use a tool-capable model such as Qwen Instruct, its tool-aware chat template (normally with `--jinja`), and a llama.cpp build supporting `--mcp-servers-json`. Keep llama-server on localhost. SearXNG can run on a different machine on your private network. Its HTTP `/search` API must allow JSON.
@@ -55,8 +67,8 @@ AiAi saves only `{"ip":"192.168.1.10","port":8080}` in `searxng.json` beside the
 
 ### Checking current events
 
-- **Search** accepts an optional `time_range` of `day`, `week` or `month`. These cover today, seven days or thirty days on the PC's calendar. Weekly searches request a month of results and filter locally. Undated candidates are separate when filtering. Search engines may omit results.
-- **Fetch** reads a direct article URL in 5,500-character pages. Pass `next_offset` as `offset` to continue. Publication dates come from article metadata or structured data. A missing date stays unknown. The reported event may have happened on another day.
+- **Search** accepts an optional `time_range` of `day`, `week` or `month`. These cover today, seven days or thirty days on the PC's calendar. Weekly searches request a month of results and filter locally. Undated candidates are separate when filtering. Duplicate URLs are removed and snippets are limited to 260 characters. Search engines may omit results.
+- **Fetch** reads a direct article URL in 2,200-character pages. Pass `next_offset` as `offset` to continue. Publication dates come from article metadata or structured data. A missing date stays unknown. The reported event may have happened on another day.
 - **Verify** takes the source URL and a 12-400 character verbatim quote in the original language. It rereads the page, normalizes whitespace and reports whether the passage occurs with nearby context. A matching quote cannot establish that an interpretation or a claim is true.
 
 Llama Chat receives guidance to check dates, read sources, verify quotations, link to original articles and acknowledge uncertainty. The model decides which tools to call. Check its tool history before relying on an answer.

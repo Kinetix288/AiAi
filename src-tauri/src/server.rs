@@ -176,6 +176,9 @@ pub fn assemble_server_args(
         append_dedup_layer(&mut pairs, &cfg.fallback.oom_extra_args);
     }
 
+    if let Some(memory) = &model.memory {
+        memory.apply(paths, &mut pairs);
+    }
     crate::flag_codec::ensure_compatible_v_cache(&mut pairs);
 
     // Enforce managed portable --slot-save-path after all user/preset/fallback layers,
@@ -620,13 +623,20 @@ impl ServerManager {
             .open(&log_pair.err_path)
             .map_err(|e| format!("Failed to open stderr log: {}", e))?;
 
+        if let Some(memory) = model_cfg.memory.as_ref().filter(|_| !use_fallback) {
+            if let Err(e) = memory.prepare(&self.paths) {
+                self.set_error_state(&app, None, e.clone(), Vec::new());
+                return Err(e);
+            }
+        }
         let mut args = if use_fallback {
             safe_launch_args(&cfg, &model_cfg, &self.paths)
         } else {
             assemble_server_args(&cfg, &model_cfg, &cfg.active.preset, false, &self.paths)
         };
 
-        if let Err(e) = crate::mcp::configure(&self.paths, &mut args) {
+        let remember = model_cfg.memory.as_ref().is_some_and(|p| p.remember_sources);
+        if let Err(e) = crate::mcp::configure(&self.paths, &mut args, remember) {
             self.set_error_state(&app, None, e.clone(), Vec::new());
             return Err(e);
         }
@@ -2000,6 +2010,9 @@ impl ServerManager {
         model_id: String,
         mut profile: ModelConfig,
     ) -> Result<(), String> {
+        if let Some(plan) = &profile.memory {
+            plan.validate()?;
+        }
         if profile.presets.is_empty() {
             return Err("Model must have at least one preset".to_string());
         }
@@ -2203,6 +2216,19 @@ impl ServerManager {
 
         self.emit_state(&app);
         Ok(freed)
+    }
+
+    pub async fn prompt_storage(&self, clear: bool) -> Result<u64, String> {
+        let _lock = self.op_lock.lock().await;
+        if clear {
+            let state = self.inner.lock().unwrap();
+            if state.running.is_some() || state.benchmark_running || !matches!(state.status, ServerStateKind::Sleeping | ServerStateKind::Error) {
+                return Err("Stop llama-server before clearing saved prompts and sources.".into());
+            }
+        }
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || crate::memory::storage(&paths, clear))
+            .await.map_err(|e|e.to_string())?
     }
 
     pub fn clear_kv_cache(&self, app: &AppHandle) -> ClearCacheResult {
@@ -2551,6 +2577,7 @@ fn rollback_shards() {
 // Recovery never inherits custom arguments, speculative drafts or adapters.
 fn safe_launch_args(cfg: &AppConfig, profile: &ModelConfig, paths: &PortablePaths) -> Vec<OsString> {
     let mut safe = profile.clone();
+    safe.memory = None;
     safe.presets.clear();
     safe.lora_path.clear();
     safe.extra_args.clear();

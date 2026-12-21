@@ -16,6 +16,8 @@ pub struct ParsedMetrics {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
+    pub context_used: Option<u64>,
+    pub context_limit: Option<u64>,
     pub vram: Option<DxgiVramInfo>,
     pub prompt_tps: Option<f64>,
     pub predicted_tps: Option<f64>,
@@ -148,8 +150,7 @@ pub async fn poll_live_telemetry(
     let mut slots = Vec::new();
     let mut active_slots = 0usize;
     let mut total_slots = 0usize;
-    let mut slot_kv_ratio: Option<f64> = None;
-    let mut first_slot_n_ctx: Option<f64> = None;
+    let mut context: Option<(bool,u64,u64)> = None;
 
     if let Ok(resp) = s_req.send().await {
         if resp.status().is_success() {
@@ -171,43 +172,10 @@ pub async fn poll_live_telemetry(
                             active_slots += 1;
                         }
 
-                        if let Some(ctx) = slot.get("n_ctx").and_then(|v| v.as_f64()) {
-                            if first_slot_n_ctx.is_none() && ctx > 0.0 {
-                                first_slot_n_ctx = Some(ctx);
-                            }
-                            if slot_kv_ratio.is_none() && ctx > 0.0 {
-                                let n_decoded = slot
-                                    .get("next_token")
-                                    .and_then(|v| v.as_array())
-                                    .and_then(|a| a.first())
-                                    .and_then(|t| t.get("n_decoded"))
-                                    .and_then(|v| v.as_f64())
-                                    .unwrap_or(0.0);
-
-                                let used_tokens = slot
-                                    .get("n_past")
-                                    .and_then(|v| v.as_f64())
-                                    .or_else(|| {
-                                        let proc_toks = slot
-                                            .get("n_prompt_tokens_processed")
-                                            .and_then(|v| v.as_f64())
-                                            .unwrap_or(0.0);
-                                        let prompt_toks = slot
-                                            .get("n_prompt_tokens")
-                                            .and_then(|v| v.as_f64())
-                                            .unwrap_or(0.0);
-                                        let base = proc_toks.max(prompt_toks);
-                                        let total = base + n_decoded;
-                                        if total > 0.0 {
-                                            Some(total)
-                                        } else {
-                                            None
-                                        }
-                                    });
-
-                                if let Some(used) = used_tokens {
-                                    slot_kv_ratio = Some((used / ctx).clamp(0.0, 1.0));
-                                }
+                        if let Some((used,limit))=slot_context(slot) {
+                            if context.is_none_or(|(active, n, cap)| (processing && !active) ||
+                                (active == processing && used as f64 / limit as f64 > n as f64 / cap as f64)) {
+                                context=Some((processing,used,limit));
                             }
                         }
                     }
@@ -237,26 +205,38 @@ pub async fn poll_live_telemetry(
         _ => ParsedMetrics::default(),
     };
 
-    // Fallback KV ratio using n_tokens_max / n_ctx when slot tokens weren't populated
-    let fallback_kv = match (parsed.n_tokens_max, first_slot_n_ctx) {
-        (Some(max_toks), Some(ctx)) if ctx > 0.0 => Some((max_toks as f64 / ctx).clamp(0.0, 1.0)),
-        _ => None,
-    };
-
     Some(TelemetrySnapshot {
+        context_used: context.map(|(_,used,_)| used),
+        context_limit: context.map(|(_,_,limit)|limit),
         vram,
         prompt_tps: parsed.prompt_tps,
         predicted_tps: parsed.predicted_tps,
-        kv_cache_usage_ratio: parsed
-            .kv_cache_usage_ratio
-            .or(slot_kv_ratio)
-            .or(fallback_kv),
+        kv_cache_usage_ratio: parsed.kv_cache_usage_ratio.or_else(||context.map(|(_,n,c)|n as f64 / c as f64)),
         slots,
         active_slots,
         total_slots,
         tokens_predicted_total: parsed.tokens_predicted_total,
         mtp_acceptance_rate: parsed.mtp_acceptance_rate,
     })
+}
+
+// Do not substitute the server lifetime high-water mark for current context.
+fn slot_context(slot:&serde_json::Value)->Option<(u64,u64)>{
+    let cap=slot["n_ctx"].as_u64().filter(|n|*n>0)?;
+    let generated=slot.pointer("/next_token/0/n_decoded").or_else(||slot.pointer("/next_token/n_decoded")).or_else(||slot.get("n_decoded")).and_then(|v|v.as_u64()).unwrap_or(0);
+    let used=slot["n_past"].as_u64().or_else(||{
+        let n=slot["n_prompt_tokens"].as_u64().or_else(||slot["n_prompt_tokens_processed"].as_u64())?;
+        Some(n.saturating_add(generated))
+    })?;
+    Some((used.min(cap),cap))
+}
+
+#[test]
+fn slot_occupancy(){
+    use serde_json::json;
+    assert_eq!(slot_context(&json!({"n_ctx":32768,"n_prompt_tokens":1200,"next_token":[{"n_decoded":25}]})),Some((1225,32768)));
+    assert_eq!(slot_context(&json!({"n_ctx":32768,"n_past":10,"n_decoded":5})),Some((10,32768)));
+    assert_eq!(slot_context(&json!({"n_ctx":32768})),None);
 }
 
 #[cfg(test)]

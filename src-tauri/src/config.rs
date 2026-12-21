@@ -101,6 +101,8 @@ pub struct ActiveConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<crate::memory::MemoryPlan>,
     #[serde(default)]
     pub preset_order: Vec<String>,
     #[serde(default)]
@@ -248,6 +250,7 @@ impl AppConfig {
         models.insert(
             "qwen4-heretic-v3".to_string(),
             ModelConfig {
+                memory: None,
                 preset_order: Vec::new(),
                 pinned: false,
                 note: String::new(),

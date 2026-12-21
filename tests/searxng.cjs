@@ -40,7 +40,7 @@ async function test() {
     const port = await listen(probe);
     await new Promise(resolve => probe.close(resolve));
     const config = { mcpServers: { searxng: {
-      command: launcher, args: ["--aiai-searxng", endpoint], timeout_ms: 20000,
+      command: launcher, args: ["--aiai-searxng", endpoint], timeout_ms: 20000, env: { AIAI_SOURCE_ROOT: root },
     } } };
     child = spawn(llama, [
       "--models-dir", models, "--no-models-autoload", "--offline",
@@ -57,7 +57,7 @@ async function test() {
       }
       await wait(100);
     }
-    for (const name of ["searxng_search","searxng_fetch","searxng_verify"]) {
+    for (const name of ["searxng_search","searxng_fetch","searxng_verify","searxng_recall"]) {
       assert(tools?.some(t => t.type === "mcp" && t.mcp_server === "searxng" && t.tool === name),
         "llama-server did not register " + name);
     }
@@ -68,6 +68,8 @@ async function test() {
       });
       return reply.json();
     }
+    const recall = await call("searxng_recall", {query:"example"});
+    assert.deepEqual(JSON.parse(recall.plain_text_response).saved_sources, []);
     const data = await call("searxng_search", {query:"foo & bar"});
     assert.equal(JSON.parse(data.plain_text_response).results[0].snippet, "fixture");
     const week = JSON.parse((await call("searxng_search", {query:"week",time_range:"week"})).plain_text_response);

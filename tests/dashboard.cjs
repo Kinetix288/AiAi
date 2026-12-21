@@ -42,6 +42,8 @@ const path = require("node:path");
             if (cmd==="preferences") return {ui:{accent:"#FF4D1A",scale},downloads:{
               hf_token:"",download_connections:8,download_bandwidth_mbps:0},args:[]};
             if (cmd==="restart_server") window.restarts++;
+            if (cmd==="prompt_cache") return 0;
+            if (cmd==="save_memory_plan") { window.savedPlan=args.plan; return null; }
             if (cmd==="get_model_profile") return {...model,preset_order:model.presets,base_args:[],
               extra_args:[],lora_path:"",presets:{balanced:{args:[],lora_path:""},creative:{args:[],lora_path:""}}};
             if (cmd==="preview_command") return ["llama-server"];
@@ -87,6 +89,17 @@ const path = require("node:path");
           await page.waitForSelector("text=balanced_copy");
           await page.keyboard.press("Escape");
           await page.waitForSelector('[aria-label="Model profile"]',{state:"hidden"});
+        }
+        if(n===5){
+          const settings = page.locator(".memory-settings");
+          await settings.locator("summary").click();
+          await settings.getByRole("button",{name:/Long context/}).click();
+          await settings.getByLabel("SSD prompt cache").selectOption("32");
+          await settings.getByText("Save memory settings").click();
+          await page.waitForFunction(()=>window.savedPlan?.context===65536);
+          assert.equal(await page.evaluate(()=>window.savedPlan.disk_gib),32);
+          await settings.getByText("Restore model defaults").click();
+          await page.waitForFunction(()=>window.savedPlan===null);
         }
         if(n===3){
           await page.getByPlaceholder("Search models").focus();

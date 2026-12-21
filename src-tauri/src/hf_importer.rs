@@ -733,6 +733,7 @@ pub fn build_imported_model_config(
     );
 
     ModelConfig {
+        memory: None,
         preset_order: Vec::new(),
         pinned: false,
         note: String::new(),

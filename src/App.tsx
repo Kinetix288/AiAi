@@ -875,6 +875,14 @@ export default function App() {
                 </div>
               )}
 
+            {isServerActive && telemetry?.context_limit != null && telemetry.context_used != null && (
+              <div className="context-meter" title="Server slot occupancy, including cached tokens. The chat may compact earlier.">
+                <span>{telemetry.active_slots ? "Active context" : "Cached context"}</span>
+                <progress aria-label="Context tokens" max={telemetry.context_limit} value={telemetry.context_used}/>
+                <span className="tabular-nums">{telemetry.context_used.toLocaleString()} / {telemetry.context_limit.toLocaleString()} tokens</span>
+                {telemetry.context_used >= telemetry.context_limit * 0.8 && <span className="context-warning">Near limit</span>}
+              </div>
+            )}
             <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
             <details className="disclosure">
               <summary><Activity size={17}/> Performance &amp; benchmarks</summary>

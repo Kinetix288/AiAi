@@ -4,6 +4,7 @@ pub mod config;
 pub mod defender;
 mod diagnostics;
 pub mod dxgi;
+mod evidence;
 mod fast_download;
 mod flag_codec;
 pub mod gguf;
@@ -11,6 +12,7 @@ pub mod hf_importer;
 pub mod icons;
 pub mod logs;
 pub mod mcp;
+pub mod memory;
 pub mod migration;
 pub mod models;
 pub mod paths;
@@ -398,6 +400,8 @@ pub fn run(
         .manage(Arc::clone(&manager))
         .invoke_handler(tauri::generate_handler![
             dashboard_ready,
+            memory::save_memory_plan,
+            memory::prompt_cache,
             mcp::get_searxng,
             mcp::set_searxng,
             mcp::check_search_tool,
@@ -802,7 +806,7 @@ fn estimate_vram_fit(
         .filter(|&mb| mb > 0.0)
         .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
 
-    Ok(vram_fit::estimate_vram_with_gguf(
+    let mut estimate = vram_fit::estimate_vram_with_gguf(
         model_bytes,
         mmproj_bytes,
         ctx,
@@ -811,7 +815,11 @@ fn estimate_vram_fit(
         &ctv,
         ceiling_mb,
         gguf_meta.as_ref(),
-    ))
+    );
+    if args.iter().any(|a| matches!(a.as_str(), "--no-kv-offload" | "-nkvo")) {
+        estimate.place_kv_in_ram();
+    }
+    Ok(estimate)
 }
 
 #[tauri::command]
@@ -874,7 +882,12 @@ fn fit_context_to_vram_cmd(
             .to_string()
     })?;
 
-    if let Some(p) = model.presets.get_mut(&target_preset) {
+    if let Some(memory) = model.memory.as_mut() {
+        if memory.ram_kv {
+            return Err("The KV cache is already in RAM. Reduce GPU offload instead.".into());
+        }
+        memory.context = safe_ctx;
+    } else if let Some(p) = model.presets.get_mut(&target_preset) {
         vram_fit::set_context_arg(&mut p.args, safe_ctx);
     } else {
         vram_fit::set_context_arg(&mut model.base_args, safe_ctx);

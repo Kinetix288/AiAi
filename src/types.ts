@@ -90,6 +90,8 @@ export interface DxgiVramInfo {
 }
 
 export interface TelemetrySnapshot {
+  context_used: number | null;
+  context_limit: number | null;
   vram: DxgiVramInfo | null;
   prompt_tps: number | null;
   predicted_tps: number | null;
@@ -130,6 +132,7 @@ export interface VramEstimate {
   weights_mb: number;
   mmproj_mb: number;
   kv_cache_mb: number;
+  ram_kv_mb?: number;
   overhead_mb: number;
   total_mb: number;
   ceiling_mb: number;
@@ -195,7 +198,16 @@ export interface PresetProfileConfig {
   lora_path: string;
 }
 
+export interface MemoryPlan {
+  context: number;
+  ram_kv: boolean;
+  ram_mib: number;
+  disk_gib: number;
+  remember_sources: boolean;
+}
+
 export interface ModelProfileConfig {
+  memory?: MemoryPlan;
   preset_order: string[];
   pinned:boolean; note:string;
   display_name: string;

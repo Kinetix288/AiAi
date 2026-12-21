@@ -2,10 +2,25 @@
 
 ## Current State & Resume Pointer
 
-- **Current build** - `feat/searxng-mcp` based on GitHub main `2fe0d0c`. Use `E:\workspace\release020\Search Preview\aiai-launcher.exe` (8,498,688 bytes, SHA-256 `261FA7942702B7A4F308928B10C9FF12755F8D507F4B6621ED81151075EF150F`). Older preview paths below are historical. The live installation was untouched.
-- **Research tools** - Search has calendar ranges and separates undated candidates for filtered queries. Fetch reads paginated public HTTPS HTML with publication metadata. Verify checks a verbatim quote with context. The default UI system message requests date checks, supporting quotes and uncertainty. Saved UI settings and custom command flags may override it. Direct HTTPS requests disclose the client IP to the publisher.
-- **Verification** - TypeScript, Vite, optimized build, mocked Edge 45/45, offline MCP smoke and actual Qwen inference passed. llama-server exposed all three tools and the default instructions in /props. Rust 92/93 including all four article tests. Windows denied mklink /J in the existing junction test. Sandbox socket restrictions prevented a live TrueNAS and publisher test.
-- **Next** - Start a new chat, check the tool history against an accessible dated article and compare a real passage with an invented one. No release tag or main merge.
+- **Preview** - `feat/searxng-mcp`, 2026-12-21. Run `E:\workspace\release020\Search Preview\aiai-launcher.exe` (8,552,448 bytes, SHA-256 `EBD4598CF0D309F01AF75ED445B95FC7F3867F245B21C60FBBA0CFC7A17C8864`). Earlier preview paths are historical. The live executable retained its original SHA-256. No installer, merge or tag.
+- **Memory** - The 16K Czech news session compacted at 13,406 tokens. Set the preview's active Qwen model to Balanced 32K with GPU KV, one slot, Q8 keys, F16 values and a 2 GiB RAM prompt cache. Original model flags preserved. SSD prompt caching and cross-chat source recall remain opt-in in Preferences. The context indicator uses active or cached slot data. Prompt reuse does not extend the active window.
+- **Research** - Shorter search snippets and article pages, deduplication and compaction instructions to retain evidence IDs, dates, allegations and uncertainty. Optional local recall keeps up to 100 matched passages. A quote match does not establish truth. Saved UI preferences or custom flags may override defaults.
+- **Verification** - TypeScript, Vite, optimized build, 45 mocked Edge layouts including nine memory save/restore checks, loopback SearXNG fixture and Qwen inference passed. With recall enabled, llama-server registered all four tools and exposed compaction guidance. The runtime disabled unsupported Flash Attention but generated 64 tokens twice at 88.18 and 86.20 tokens/s. Rust 96/97. Windows denied mklink /J before the junction assertions.
+- **Next** - Check a real dated article over TrueNAS, repeat after compaction and verify the cited passage and date against the original. The fixture does not test the private server. Rerun the Windows junction test with junction creation available.
+
+### Qwen4 35B IQ3_XXS measurements
+
+Single slot, synthetic repeated text. Short runs used 1,162 prompt tokens and 64 generated tokens. Long runs generated 32 tokens. These measure capacity and speed, not recall accuracy.
+
+| Window | Short generation tok/s | Long input tokens | Prefill tok/s | Long generation tok/s |
+| --- | --- | --- | --- | --- |
+| 16K | 86.99 / 88.70 | - | - | - |
+| 32K | 89.52 / 91.52 | 29,494 | 2,558 | 73.25 |
+| 64K | 87.41 / 90.19 | 58,987 | 2,618 | 61.64 |
+| 128K | 90.12 / 91.77 | 117,973 | 2,541 | 48.71 |
+| 32K RAM KV | 9.92 / 9.80 | - | - | - |
+
+With a 350 MiB RAM prompt cache and 32 GiB experimental disk cap, two 236,729,600-byte entries were written. A 2,073-token state reloaded from disk and only four prompt tokens needed processing on reuse.
 
 ## Earlier recovery handoff
 

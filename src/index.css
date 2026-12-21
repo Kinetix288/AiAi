@@ -223,3 +223,15 @@ progress::-webkit-progress-value {background:var(--accent)}
 .search-settings p[role=alert] {color:var(--danger)}
 .search-settings label {display:grid;gap:5px;color:var(--secondary);max-width:100%}
 .search-settings input {min-width:0;max-width:100%}
+
+.memory-settings fieldset {min-width:0;border:0;padding:0}
+.memory-settings p {font-size:13px;color:var(--secondary);line-height:1.55;margin:7px 0;overflow-wrap:anywhere}
+.memory-settings [role=alert] {color:var(--danger)}
+.memory-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:12px;margin:12px 0}
+.memory-grid label {display:grid;gap:6px;min-width:0;font-size:13px;color:var(--secondary)}
+.memory-grid select {width:100%;min-width:0}
+.context-meter {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--secondary)}
+.context-meter progress {flex:1;min-width:80px;height:7px;border-radius:4px;overflow:hidden}
+.context-meter progress::-webkit-progress-bar {background:var(--well)}
+.context-meter progress::-webkit-progress-value {background:var(--accent)}
+.context-warning {color:var(--warn)}

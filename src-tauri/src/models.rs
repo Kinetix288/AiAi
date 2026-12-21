@@ -385,6 +385,7 @@ fn local_profile(name: &str, path: &str, alias: &str, repo: &str) -> ModelConfig
     );
 
     ModelConfig {
+        memory: None,
         preset_order: Vec::new(),
         pinned: false,
         note: String::new(),

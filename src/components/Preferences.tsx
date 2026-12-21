@@ -1,6 +1,7 @@
 import {useState,useEffect} from "react"
 import {invoke} from "@tauri-apps/api/core"
 import {listen} from "@tauri-apps/api/event"
+import {MemorySettings} from "./MemorySettings"
 import {SearchSettings} from "./SearchSettings"
 import type {DiscoveredModel,ServerSnapshot} from "../types"
 import {VisualFlagEditor,Preview} from "./VisualFlagEditor"
@@ -70,6 +71,7 @@ export function Preferences({visible,model,error,server}:{server:ServerSnapshot,
  <VisualFlagEditor model={model} label="OOM fallback" args={args} change={args=>set({...settings,args})}/>
  <details className="editor"><summary>Command preview</summary><Preview fallback={args}/></details>
  <div className="row"><button className="primary" onClick={()=>action("save")}>Save Settings</button><button onClick={()=>action("snapshot")}>Snapshot Saved Config</button><button onClick={()=>action("restore")}>Restore Snapshot</button>{note}</div>
+ <MemorySettings key={server.active_model_id} server={server}/>
  <SearchSettings server={server}/>
  <details className="editor">
   <summary>Model storage relocation</summary>
