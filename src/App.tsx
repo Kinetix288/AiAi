@@ -324,6 +324,18 @@ export default function App() {
     }
   }
 
+  function openGguf(selectedPath?: string) {
+    return runAction("open-gguf", async () => {
+      const path = selectedPath ?? await invoke<string | null>("pick_gguf_file");
+      if (!path) return;
+      const modelId = await invoke<string>("local_model", { path, mode: "link" });
+      if (modelId !== snap?.active_model_id) {
+        await invoke("switch_model", { modelId });
+      }
+      setActiveTab("console");
+    });
+  }
+
   async function handleSaveErgonomics() {
     const parsedIdle = Math.max(0, Number.parseInt(idleInput, 10) || 0);
     await runAction("ergonomics", async () => {
@@ -454,6 +466,8 @@ export default function App() {
       ? Math.max(0, (nowMs - snap.loading_started_ms) / 1000)
       : 0;
 
+  const canOpenGguf = !busyAction && !snap.rocm_updating &&
+    snap.status !== "loading" && snap.status !== "generating";
   const activePresets = activeModel?.presets ?? [snap.active_preset];
   const maskedKey = snap.lan_api_key
     ? `${snap.lan_api_key.slice(0, 8)}${"•".repeat(16)}${snap.lan_api_key.slice(-4)}`
@@ -728,17 +742,24 @@ export default function App() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStorageRefreshSignal((n) => n + 1);
-                    setActiveTab("models");
-                  }}
-                  className="link-action"
-                >
-                  Change model
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="launch-actions">
+                  <button type="button" className="link-action"
+                    title="Select a GGUF on this PC and use it in place. A running server will restart."
+                    disabled={!canOpenGguf} onClick={() => openGguf()}>
+                    <FolderOpen size={16}/> Open GGUF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStorageRefreshSignal((n) => n + 1);
+                      setActiveTab("models");
+                    }}
+                    className="link-action"
+                  >
+                    Change model
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -991,6 +1012,7 @@ export default function App() {
           <StorageTab
             models={snap.models}
             activeModelId={snap.active_model_id}
+            onOpenGguf={canOpenGguf ? openGguf : undefined}
             busy={busyAction !== null || snap.rocm_updating}
             onSelectModel={(modelId) =>
               runAction(`model-${modelId}`, () =>

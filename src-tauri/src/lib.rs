@@ -311,7 +311,7 @@ async fn pick_gguf_file(
     };
     tokio::task::spawn_blocking(move || win32_process::pick_gguf_file(hwnd, Some(&models_dir)))
         .await
-        .map_err(|e| format!("File picker task panicked: {}", e))
+        .map_err(|e| format!("File picker task panicked: {}", e))?
 }
 
 #[tauri::command]
@@ -590,9 +590,12 @@ async fn local_model(
             .unwrap()
             .captures(&name)
         {
-            if files.len() != c[1].parse::<usize>().unwrap_or_default() {
+            if files.len() != c[1].parse::<usize>().unwrap_or_default() || !files.contains(&source) {
                 return Err("Incomplete shard set".into());
             }
+        }
+        if mode == "link" {
+            return mgr.link_local_model(&app, &first);
         }
         let projector = models::projector(&source);
         let description = format!(
@@ -620,7 +623,6 @@ async fn local_model(
         let dest = root.join(&slug);
         mgr.paths.check_write(&dest)?;
         let target = match mode.as_str() {
-            "link" => first,
             "copy" | "move" => {
                 let portable = mgr.paths.root.canonicalize().map_err(|e| e.to_string())?;
                 if mode == "move"

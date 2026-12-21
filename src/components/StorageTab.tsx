@@ -13,6 +13,7 @@ interface StorageTabProps {
   models: DiscoveredModel[];
   activeModelId: string;
   busy: boolean;
+  onOpenGguf?: (path?: string) => void;
   onSelectModel: (modelId: string) => void;
   onEditModel: (modelId: string) => void;
   onError: (msg: string) => void;
@@ -31,6 +32,7 @@ export function StorageTab({
   models,
   activeModelId,
   busy,
+  onOpenGguf,
   onSelectModel,
   onEditModel,
   onError,
@@ -142,8 +144,13 @@ export function StorageTab({
 
   return (
     <div className="library-view">
-<section className="tools library-tools"><div className="row"><button disabled={pending} onClick={()=>local("inspect")}>Add Local Model</button><button disabled={pending||!!source} onClick={()=>check(models)}>Check All Updates</button>{message}</div>
-{source&&<div className="row"><span className="break-all">{source}</span>{["Link in Place","Copy","Move"].map((k,n)=><button disabled={pending} key={k} onClick={()=>local(["link","copy","move"][n])}>{k}</button>)}<button onClick={()=>{setSource("");setMessage("")}}>Cancel</button></div>}</section>
+<section className="tools library-tools">
+  <div className="row">
+    <button className="primary" disabled={pending || !onOpenGguf} onClick={() => onOpenGguf?.()}>Open GGUF</button>
+    <button disabled={pending || busy} onClick={()=>local("inspect")}>Import options</button><button disabled={pending||!!source} onClick={()=>check(models)}>Check All Updates</button>{message}</div>
+  <p className="setting-label">Open a GGUF from any drive in place. Switching models restarts a running server.</p>
+{source&&<div className="row"><span className="break-all">{source}</span><button disabled={pending || !onOpenGguf} onClick={() => onOpenGguf?.(source)}>Use in place</button>
+  {["Copy","Move"].map(k=><button disabled={pending || busy} key={k} onClick={()=>local(k.toLowerCase())}>{k}</button>)}<button onClick={()=>{setSource("");setMessage("")}}>Cancel</button></div>}</section>
 
       <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg p-6">
         <div className="flex items-center justify-between gap-2 mb-4">
@@ -187,6 +194,7 @@ export function StorageTab({
                       <span className="text-[15px] font-semibold text-[var(--ink)] truncate">
                         {m.display_name}
                       </span>
+                      {m.external && <span className="setting-label" title={m.model_path}>External</span>}
                       {isActive && (
                         <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
                           ACTIVE
@@ -244,7 +252,7 @@ export function StorageTab({
                     {confirmDeleteId === m.id ? (
                       <div className="flex items-center gap-1.5 pl-1">
                         <span className="text-[13px] text-[var(--danger)] font-medium">
-                          {isActive ? "Stop & delete?" : "Delete?"}
+                          {m.external ? (isActive ? "Stop & unlink?" : "Unlink?") : (isActive ? "Stop & delete?" : "Delete?")}
                         </span>
                         <button
                           type="button"
@@ -252,7 +260,7 @@ export function StorageTab({
                           disabled={busyId !== null}
                           className="h-[38px] px-3.5 rounded-lg bg-[var(--danger)] hover:bg-[var(--danger)] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-50"
                         >
-                          {busyId === m.id ? "Deleting..." : "Confirm"}
+                          {busyId === m.id ? "Working..." : "Confirm"}
                         </button>
                         <button
                           type="button"
@@ -270,7 +278,7 @@ export function StorageTab({
                         className="h-[38px] px-3.5 rounded-lg bg-[var(--danger)]/12 border border-[var(--danger)]/40 hover:bg-[var(--danger)]/22 text-[13px] font-medium text-[var(--danger)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        Delete
+                        {m.external ? "Unlink" : "Delete"}
                       </button>
                     )}
                   </div>

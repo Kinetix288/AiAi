@@ -1975,6 +1975,23 @@ impl ServerManager {
             .ok_or_else(|| format!("Model '{}' not found", model_id))
     }
 
+    pub fn link_local_model(&self, app: &AppHandle, primary: &std::path::Path) -> Result<String, String> {
+        let id = {
+            let mut guard = self.inner.lock().unwrap();
+            let mut cfg = guard.config.clone();
+            let id = models::link_local(&mut cfg, &guard.models, &self.paths, primary)?;
+            if !guard.config.models.contains_key(&id) {
+                cfg.save_atomic(&self.paths.config_path)?;
+                guard.config = cfg;
+            }
+            let dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            guard.models = models::scan_models(&dir, &guard.config, &self.paths);
+            id
+        };
+        self.emit_state(app);
+        Ok(id)
+    }
+
     pub fn save_model_profile(
         &self,
         app: &AppHandle,
@@ -2084,7 +2101,7 @@ impl ServerManager {
     ) -> Result<u64, String> {
         let _op = self.op_lock.lock().await;
 
-        let (need_stop, models_dir, shard_paths, display_name) = {
+        let (need_stop, models_dir, shard_paths, display_name, external) = {
             let guard = self.inner.lock().unwrap();
             let model = guard
                 .models
@@ -2104,6 +2121,7 @@ impl ServerManager {
                 models_dir,
                 shard_paths,
                 model.display_name.clone(),
+                model.external,
             )
         };
 
@@ -2120,6 +2138,10 @@ impl ServerManager {
             .collect();
 
         let freed = tokio::task::spawn_blocking(move || {
+            // Unlink only, even when the managed folder has not been created yet.
+            if external {
+                return Ok(0);
+            }
             let root = models_dir.canonicalize().map_err(|e| e.to_string())?;
             if shard_paths
                 .iter()
@@ -2343,7 +2365,9 @@ impl ServerManager {
             .join("models")
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        if apply && !dir.canonicalize().is_ok_and(|d| d.starts_with(&root)) {
+        let managed = self.paths.resolve_path(&self.config_clone().general.models_dir);
+        if apply && (!crate::storage::is_strictly_inside_dir(&managed, &primary)
+            || !dir.canonicalize().is_ok_and(|d| d.starts_with(&root))) {
             return Err(
                 "Copy linked models into the portable models directory before updating".into(),
             );

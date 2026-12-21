@@ -2,6 +2,12 @@
 
 ## Current State & Resume Pointer
 
+- **Local GGUF selection** - On local branch `feat/searxng-mcp`, Dashboard and Models now open GGUF files in place, select the profile and preserve existing presets. External profiles use Unlink. The new executable is `E:\workspace\release020\Search Preview\aiai-launcher-gguf.exe`. The previous executable and preview configuration were preserved. No deployment or push.
+- **Checks** - TypeScript and Vite passed. Rust 87/88 with the same blocked junction test. Two new tests cover original launch paths, saved profiles, shard selection, name collisions and invalid headers. Mocked Edge passed 45/45 layouts and 9/9 open/cancel checks. Offline SearXNG round trip passed with the new executable. Live launcher hash unchanged.
+- **Next** - Exit the earlier preview from the tray, open the new executable and test the native picker with the real Qwen model. The real model and TrueNAS endpoint remain untested.
+
+## Previous SearXNG handoff
+
 - **Branch** — Local `feat/searxng-mcp` in `E:\workspace\release020\repo`. The baseline tree matches GitHub main 2fe0d0c, with different local commit history. No push, merge, installer rebuild, tag change or live deployment.
 - **Search** — Preferences > Web search accepts a private IPv4 address and HTTP port. Test & Save checks the SearXNG JSON API. AiAi stores the endpoint in portable searxng.json and generates inline MCP JSON on local launches. Its stdio child starts before tray initialization and exposes only search. Explicit MCP flags take priority. LAN launches skip managed search.
 - **Verification** — TypeScript and Vite passed. Headless Edge mocked layout passed 45/45, including nine expanded search panels. Rust passed 85/86 including all four MCP tests. The sandbox denied mklink /J in the existing paths junction test before its assertion. Optimized stdio adapter handled 403, refused redirects and rejected invalid JSON. Live executable SHA-256 remained `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`.

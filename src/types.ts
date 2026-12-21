@@ -15,6 +15,7 @@ export interface CrashInfo {
 }
 
 export interface DiscoveredModel {
+  external: boolean;
   mmproj:string|null; pinned:boolean; note:string;
   id: string;
   display_name: string;

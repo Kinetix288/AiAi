@@ -31,7 +31,13 @@ const path = require("node:path");
         window.__TAURI_INTERNALS__ = {
           metadata:{currentWindow:{label:"dashboard"},currentWebview:{label:"dashboard"}},
           transformCallback:()=>1, unregisterCallback(){},
-          invoke:async cmd => {
+          invoke:async (cmd, args) => {
+            if (cmd==="pick_gguf_file") return window.pickPath || null;
+            if (cmd==="local_model") {
+              window.linked = args;
+              return "external-gguf";
+            }
+            if (cmd==="switch_model") window.selected = args.modelId;
             if (cmd==="get_snapshot") return snap;
             if (cmd==="preferences") return {ui:{accent:"#FF4D1A",scale},downloads:{
               hf_token:"",download_connections:8,download_bandwidth_mbps:0},args:[]};
@@ -59,6 +65,14 @@ const path = require("node:path");
         console.log("Scale",scale,"tab",n,"overflow/bottom/document",dimensions);
         assert.ok(dimensions[0]<=2 && Math.abs(dimensions[1]-700)<=2 && dimensions[2]<=2);
         if(n===1){
+          const open = page.getByRole("button", {name:"Open GGUF"});
+          await open.click();
+          await page.waitForFunction(()=>!document.querySelector("button[title^='Select a GGUF']:disabled"));
+          assert.equal(await page.evaluate(()=>window.linked), undefined);
+          await page.evaluate(()=>window.pickPath="D:/My Models/Qwen.gguf");
+          await open.click();
+          await page.waitForFunction(()=>window.selected==="external-gguf");
+          assert.deepEqual(await page.evaluate(()=>window.linked),{path:"D:/My Models/Qwen.gguf",mode:"link"});
           await page.keyboard.press("Control+r");
           await page.waitForFunction(()=>window.restarts===1);
           await page.keyboard.press("Control+k");

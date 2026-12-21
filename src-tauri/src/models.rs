@@ -9,6 +9,7 @@ use crate::paths::PortablePaths;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiscoveredModel {
+    pub external: bool,
     pub pinned: bool,
     pub note: String,
     pub mmproj: Option<String>,
@@ -177,6 +178,7 @@ pub fn scan_models(
                 presets.push("default".to_string());
             }
             results.push(DiscoveredModel {
+                external: false,
                 pinned: false,
                 note: String::new(),
                 mmproj: None,
@@ -212,6 +214,7 @@ pub fn scan_models(
             used_ids.insert(id.clone());
 
             results.push(DiscoveredModel {
+                external: false,
                 pinned: false,
                 note: String::new(),
                 mmproj: None,
@@ -240,6 +243,7 @@ pub fn scan_models(
                 presets.push("default".to_string());
             }
             results.push(DiscoveredModel {
+                external: false,
                 pinned: false,
                 note: String::new(),
                 mmproj: None,
@@ -274,6 +278,7 @@ pub fn scan_models(
             used_ids.insert(id.clone());
 
             results.push(DiscoveredModel {
+                external: false,
                 pinned: false,
                 note: String::new(),
                 mmproj: None,
@@ -302,6 +307,7 @@ pub fn scan_models(
                 presets.push("default".to_string());
             }
             results.push(DiscoveredModel {
+                external: false,
                 pinned: false,
                 note: String::new(),
                 mmproj: None,
@@ -326,7 +332,9 @@ pub fn scan_models(
 
     // Configured models first, then alphabetical by display_name
     for model in &mut results {
-        model.mmproj = projector(Path::new(&model.model_path));
+        let path = Path::new(&model.model_path);
+        model.external = !crate::storage::is_strictly_inside_dir(models_dir, path);
+        model.mmproj = projector(path);
         if let Some(profile) = cfg.models.get(&model.id) {
             model.pinned = profile.pinned;
             model.note = profile.note.clone();
@@ -358,6 +366,15 @@ pub fn resolve_model_config(
     }
 
     let dm = discovered.iter().find(|m| m.id == model_id)?;
+    Some(local_profile(
+        &dm.display_name,
+        &dm.model_path,
+        &dm.alias,
+        &dm.hf_repo,
+    ))
+}
+
+fn local_profile(name: &str, path: &str, alias: &str, repo: &str) -> ModelConfig {
     let mut presets = BTreeMap::new();
     presets.insert(
         "default".to_string(),
@@ -367,14 +384,14 @@ pub fn resolve_model_config(
         },
     );
 
-    Some(ModelConfig {
+    ModelConfig {
         preset_order: Vec::new(),
         pinned: false,
         note: String::new(),
-        display_name: dm.display_name.clone(),
-        model_path: dm.model_path.clone(),
-        alias: dm.alias.clone(),
-        hf_repo: dm.hf_repo.clone(),
+        display_name: name.into(),
+        model_path: path.into(),
+        alias: alias.into(),
+        hf_repo: repo.into(),
         base_args: vec![
             "--load-mode".into(),
             "mmap".into(),
@@ -390,7 +407,64 @@ pub fn resolve_model_config(
         extra_args: Vec::new(),
         presets,
         lora_path: String::new(),
-    })
+    }
+}
+
+/// Register a reference only. Reopening the same file preserves user presets and metadata.
+pub fn link_local(
+    cfg: &mut AppConfig,
+    discovered: &[DiscoveredModel],
+    paths: &PortablePaths,
+    primary: &Path,
+) -> Result<String, String> {
+    use std::io::Read;
+    if !primary.is_absolute() {
+        return Err("Choose an absolute GGUF file path.".into());
+    }
+    let mut magic = [0; 4];
+    std::fs::File::open(primary)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(|e| format!("Cannot read selected GGUF: {e}"))?;
+    if &magic != b"GGUF" {
+        return Err("The selected file has no GGUF header.".into());
+    }
+    let key = normalize_path_key(primary);
+    if let Some((id, _)) = cfg
+        .models
+        .iter()
+        .find(|(_, model)| normalize_path_key(&paths.resolve_path(&model.model_path)) == key)
+    {
+        return Ok(id.clone());
+    }
+    let stem = primary
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid model name")?;
+    let name = Regex::new(r"(?i)-00001-of-\d{5}$")
+        .unwrap()
+        .replace(stem, "");
+    let mut base = slugify(&name);
+    if base.is_empty() {
+        base = "model".into();
+    }
+    let mut id = base.clone();
+    let mut suffix = 2;
+    while cfg.models.contains_key(&id)
+        || discovered
+            .iter()
+            .any(|m| m.id == id && normalize_path_key(Path::new(&m.model_path)) != key)
+    {
+        id = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    let profile = local_profile(
+        &name,
+        primary.to_str().ok_or("Invalid model path")?,
+        &id,
+        "",
+    );
+    cfg.models.insert(id.clone(), profile);
+    Ok(id)
 }
 
 #[cfg(test)]
@@ -406,6 +480,71 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aiai_models_{}_{}", name, nanos));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn external_selection_survives_reload_and_uses_original_path() {
+        let root = temp_dir("external");
+        let paths = PortablePaths::from_root(root.join("preview"));
+        let mut cfg = AppConfig::default_for_root(&paths.root);
+        let dir = paths.root.join("models");
+        let source = root.join("Other drive").join("Local Q4.gguf");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"GGUFfixture").unwrap();
+        let id = link_local(&mut cfg, &[], &paths, &source).unwrap();
+        cfg.active.model = id.clone();
+        cfg.active.preset = "default".into();
+        cfg.models.get_mut(&id).unwrap().note = "keep".into();
+        cfg.save_atomic(&paths.config_path).unwrap();
+
+        let mut cfg = AppConfig::load_or_create(&paths).unwrap();
+        let scanned = scan_models(&dir, &cfg, &paths);
+        let model = scanned.iter().find(|m| m.id == id).unwrap();
+        assert!(model.external);
+        assert_eq!(model.note, "keep");
+        assert_eq!(link_local(&mut cfg, &scanned, &paths, &source).unwrap(), id);
+        let profile = resolve_model_config(&cfg, &scanned, &id).unwrap();
+        assert_eq!(profile.note, "keep");
+        let args = crate::server::assemble_server_args(&cfg, &profile, "default", false, &paths);
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "-m" && p[1] == source.as_os_str()));
+        assert!(!dir.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"GGUFfixture");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_shards_and_same_named_files_keep_distinct_profiles() {
+        let root = temp_dir("split");
+        let paths = PortablePaths::from_root(root.join("preview"));
+        let mut cfg = AppConfig::default_for_root(&paths.root);
+        let dir = paths.root.join("models");
+        for folder in ["one", "two"] {
+            let parent = root.join(folder);
+            std::fs::create_dir_all(&parent).unwrap();
+            let first = parent.join("Qwen-00001-of-00002.gguf");
+            let second = parent.join("Qwen-00002-of-00002.gguf");
+            std::fs::write(&first, b"GGUF1").unwrap();
+            std::fs::write(&second, b"GGUF2").unwrap();
+            let shards = siblings(&second);
+            let id = link_local(&mut cfg, &[], &paths, &shards[0]).unwrap();
+            assert_eq!(id, if folder == "one" { "qwen" } else { "qwen-2" });
+            assert_eq!(Path::new(&cfg.models[&id].model_path), first);
+        }
+        let scanned = scan_models(&dir, &cfg, &paths);
+        assert_eq!(
+            scanned
+                .iter()
+                .filter(|m| m.external && m.shard_count == 2)
+                .count(),
+            2
+        );
+        let invalid = root.join("invalid.gguf");
+        std::fs::write(&invalid, b"html").unwrap();
+        assert!(link_local(&mut cfg, &scanned, &paths, &invalid).is_err());
+        assert!(!cfg.models.contains_key("invalid"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

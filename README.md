@@ -28,6 +28,12 @@ The Dashboard shows estimated weights, vision, KV cache and ROCm overhead. The l
 
 Watch for a warning when the requested context exceeds the model's native context. **Fit Context to VRAM** selects a standard context tier. Check actual GPU use after loading.
 
+## Open an existing GGUF
+
+Choose **Open GGUF** on the Dashboard or Models page, then select a file on any local drive. For a split model, select any shard with the complete set in the same folder. AiAi selects the first shard and saves the original path in the profile. Reopening the same path keeps its settings. You can keep separate profiles for equal filenames in different folders.
+
+Click **Launch** if the server is stopped. Switching to a different model while ready restarts the server. Wait for loading or generation to finish before switching. **Unlink** removes an external profile and keeps the original files. Use **Models > Import options** for a separate copy.
+
 ## Web search with SearXNG
 
 Use a tool-capable model such as Qwen Instruct, its tool-aware chat template (normally with `--jinja`), and a llama.cpp build supporting `--mcp-servers-json`. Keep llama-server on localhost. SearXNG can run on a different machine on your private network. Its HTTP `/search` API must allow JSON.
