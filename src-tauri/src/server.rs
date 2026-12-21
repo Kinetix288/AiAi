@@ -206,7 +206,7 @@ pub fn assemble_server_args(
 fn is_secret_flag(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "--api-key" | "--hf-token" | "--token" | "--access-token"
+        "--api-key" | "-hft" | "--hf-token" | "--token" | "--access-token"
     )
 }
 
@@ -635,6 +635,15 @@ impl ServerManager {
             assemble_server_args(&cfg, &model_cfg, &cfg.active.preset, false, &self.paths)
         };
 
+        let tool_check = match crate::launch::tool_policy(&args) {
+            Ok(true) if cfg.is_lan_mode() => Err("Disable LAN mode before using PC tools.".to_string()),
+            Ok(true) if !crate::launch::confirm_tools().await => Err("Local tool access declined. Disable tools in Launch options to start without them.".to_string()),
+            other => other,
+        };
+        if let Err(e) = tool_check {
+            self.set_error_state(&app, None, e.clone(), Vec::new());
+            return Err(e);
+        }
         let remember = model_cfg.memory.as_ref().is_some_and(|p| p.remember_sources);
         if let Err(e) = crate::mcp::configure(&self.paths, &mut args, remember) {
             self.set_error_state(&app, None, e.clone(), Vec::new());
@@ -650,6 +659,10 @@ impl ServerManager {
         };
 
         let mut cmd = Command::new(&server_exe);
+        for key in ["LLAMA_ARG_TOOLS","LLAMA_ARG_AGENT","LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS",
+                    "LLAMA_ARG_TOOLS_RUNTIME","LLAMA_ARG_CONNECT","LLAMA_ARG_CONNECT_CODE","LLAMA_ARG_CORS_ORIGINS"] {
+            cmd.env_remove(key);
+        }
         cmd.args(&args)
             .env("HIP_VISIBLE_DEVICES", &cfg.general.hip_visible_devices)
             .stdout(Stdio::piped())
@@ -2012,6 +2025,11 @@ impl ServerManager {
     ) -> Result<(), String> {
         if let Some(plan) = &profile.memory {
             plan.validate()?;
+            if let Ok(meta) = crate::gguf::parse_gguf_file(&self.paths.resolve_path(&profile.model_path)) {
+                if let Some(limit) = meta.context_length.filter(|n| *n > 0 && plan.context > *n) {
+                    return Err(format!("This model declares a maximum of {limit} tokens. Choose a smaller window."));
+                }
+            }
         }
         if profile.presets.is_empty() {
             return Err("Model must have at least one preset".to_string());

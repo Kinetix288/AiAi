@@ -101,6 +101,7 @@ export default function App() {
   );
 
   // Phase 3 states
+  const [showLaunchOptions,setShowLaunchOptions] = useState(false)
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [idleInput, setIdleInput] = useState("25");
@@ -744,6 +745,11 @@ export default function App() {
 
                 <div className="launch-actions">
                   <button type="button" className="link-action"
+                    disabled={!snap.active_model_id || !!busyAction || snap.rocm_updating}
+                    onClick={()=>{setShowLaunchOptions(true); setEditingModelId(snap.active_model_id)}}>
+                    Launch options
+                  </button>
+                  <button type="button" className="link-action"
                     title="Select a GGUF on this PC and use it in place. A running server will restart."
                     disabled={!canOpenGguf} onClick={() => openGguf()}>
                     <FolderOpen size={16}/> Open GGUF
@@ -1027,7 +1033,7 @@ export default function App() {
                 invoke("switch_model", { modelId })
               )
             }
-            onEditModel={(modelId) => setEditingModelId(modelId)}
+            onEditModel={(modelId) => {setShowLaunchOptions(false);setEditingModelId(modelId)}}
             onError={handleError}
             refreshSignal={storageRefreshSignal}
           />
@@ -1601,6 +1607,7 @@ export default function App() {
 
       {editingModelId && (
         <ModelProfileModal
+          startWithOptions={showLaunchOptions} lan={snap.lan_mode}
           modelId={editingModelId} model={snap.models.find(m=>m.id===editingModelId)} running={snap.active_model_id===editingModelId&&["ready","generating","loading"].includes(snap.status)} initialPreset={snap.active_preset}
           onClose={() => setEditingModelId(null)}
           onError={handleError}

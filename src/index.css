@@ -239,3 +239,26 @@ progress::-webkit-progress-value {background:var(--accent)}
 .context-meter progress::-webkit-progress-bar {background:var(--well)}
 .context-meter progress::-webkit-progress-value {background:var(--accent)}
 .context-warning {color:var(--warn)}
+
+/* Runtime options share the model profile's scroll area. */
+.launch-options {min-width:0;line-height:1.55}
+.launch-options label {display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.launch-options input[type=checkbox] {width:16px;height:16px;flex-shrink:0;accent-color:var(--accent)}
+.launch-options code {color:var(--secondary);font-size:11px;font-weight:400;overflow-wrap:anywhere}
+.launch-options small,.pc-tools p {font-size:12px;color:var(--secondary);overflow-wrap:anywhere;white-space:normal}
+.pc-tools {padding:16px;background:var(--panel);border:1px solid var(--edge);border-radius:var(--radius)}
+.pc-tools p {margin:6px 0}
+.pc-tools [role=alert],.option-hint {color:var(--warn);font-size:12px}
+.shell-choice {margin-top:12px;color:var(--ink);font-weight:600}
+.other-tools {margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.other-tools summary {cursor:pointer}
+.other-tools>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:12px 0 2px}
+.option-filter {position:sticky;top:0;display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0;background:var(--canvas);z-index:1}
+.option-filter input:not([type=checkbox]) {flex:1 1 165px}
+.option-row {padding:13px 0;border-bottom:1px solid var(--line)}
+.option-line {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin-bottom:4px}
+.option-line>label {font-weight:500;overflow-wrap:anywhere}
+.option-line>input,.option-line>select {margin:0 0 0 auto!important;width:clamp(120px,24vw,260px)}
+.option-row:has(input:disabled) label {color:var(--secondary);cursor:default}
+.option-row small {display:block}
+.launch-options :focus-visible {outline:1px solid var(--accent);outline-offset:2px}

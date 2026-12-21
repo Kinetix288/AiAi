@@ -2,6 +2,13 @@
 
 ## Current State & Resume Pointer
 
+### Launch options and PC tools, 2026-12-21
+
+- **Install status** - The sandbox denied a write probe to `E:\AiAI launcher`. The update was staged with both installed files left on the previous build. Check `node scripts/paired-build.mjs check` first in case the user has since applied it. If still pending, quit AiAi from the tray and use `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` in the user's PowerShell. The staged launcher is 8,600,576 bytes, SHA-256 `53E1F0C6F91B470785972133FFCC0A3751AD46ED2B6F3CA51AFF4D2A1E2AD582`. The installer script verifies content and source inputs and updates both copies. User settings and live E:\AIAI files were untouched.
+- **Access** - Dashboard > Launch options > Run commands on this PC. Select the preset, save, restart and approve the Windows prompt. Use Check running tools to inspect server registration. The startup command remains editable. The catalog reads the installed server's --help on demand. This build reported 275 entries and seven tools. Managed, deprecated, broad agent and exit-only options are explained. Built-in tools require localhost and approval on each start. The model still needs tool support. The permission covers the whole session, including calls by other local clients. Do not enable tools automatically.
+- **Verified** - Real Qwen4 35B at 32K requested exactly one exec_shell_command for the allowlisted echo AIAI_SHELL_OK. The isolated test client checked the request, executed only that fixed command through the runtime, and Qwen returned the correct output. Shell and four MCP tools worked together against a loopback fixture. The Windows confirmation and actual Llama Chat UI still need interactive verification. TypeScript, Vite, release build, 45 mocked Edge layouts including nine shell toggle flows, 13 option/editor/update tests and a temporary paired install passed. Rust 98/99 with the existing Windows mklink /J permission failure. No merge or release.
+
+
 ### Experiment move verified on 2026-12-21
 
 The user moved the experiment installation to `E:\AiAI launcher`. The paired check passed and both launcher hashes match. The previous Search Preview folder has no launcher. The runtime, logs, cache and search configuration are present. No old path remains in config.toml. Both external Qwen shards exist. The new local models directory is configured but does not yet exist. Preserve the external model link and leave `E:\AIAI` untouched. Future paired builds need write access to the new experiment directory. If access is restricted, report the pending update without recreating the old folder.

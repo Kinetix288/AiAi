@@ -10,6 +10,7 @@ mod flag_codec;
 pub mod gguf;
 pub mod hf_importer;
 pub mod icons;
+mod launch;
 pub mod logs;
 pub mod mcp;
 pub mod memory;
@@ -405,6 +406,7 @@ pub fn run(
             mcp::get_searxng,
             mcp::set_searxng,
             mcp::check_search_tool,
+            mcp::registered_pc_tools,
             get_snapshot,
             open_web_ui,
             wake_or_load,
@@ -441,6 +443,7 @@ pub fn run(
             get_model_profile,
             save_model_profile,
             preview_command,
+            launch::launch_help,
             estimate_vram_fit,
             fit_context_to_vram_cmd,
             preview_model_migration,

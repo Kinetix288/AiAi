@@ -43,7 +43,7 @@ function describe(dev, version, source) {
     bytes:fs.statSync(file).size, sha256:digest(file).toUpperCase()},null,2) + "\n"
 }
 
-export function pairedUpdate(dev, user, version, fingerprint, build) {
+export function pairedUpdate(dev, user, version, fingerprint, build, pending = null) {
   if (!path.relative(dev,user)) throw Error("Two distinct directories required.")
   const files = [path.join(dev,exe),path.join(user,exe),path.join(dev,record),path.join(user,record)]
   const [artifact,preview] = files
@@ -57,7 +57,8 @@ export function pairedUpdate(dev, user, version, fingerprint, build) {
       throw Error("Pair or build record out of date. Run npm.cmd run build:pair.")
     return info
   }
-  if (!build) return verify()
+  if (!build && !pending) return verify()
+  if (pending) checkPath(pending,true)
   // Keep the previous bytes in memory until both files and both records verify.
   // Never rename the Cargo output into the user's folder.
   const originals = files.map(file=>fs.existsSync(file) ? fs.readFileSync(file) : null)
@@ -77,12 +78,39 @@ export function pairedUpdate(dev, user, version, fingerprint, build) {
     }
   }
   try {
-    build()
+    if (build) {
+      build()
+    } else {
+      for (const name of [exe,record]) checkPath(path.join(pending,name))
+      if (fs.readFileSync(path.join(pending,record),"utf8")!==describe(pending,version,source))
+        throw Error("Pending build is stale or modified. Stage it again.")
+      const candidate = fs.readFileSync(path.join(pending,exe))
+      if (hash(candidate).toUpperCase()!==JSON.parse(fs.readFileSync(path.join(pending,record),"utf8")).sha256)
+        throw Error("Pending file changed during verification.")
+      replace(0,candidate)
+    }
     checkPath(artifact)
     if (fingerprint()!==source) throw Error("Build inputs changed during compilation. Retry.")
     const bytes = fs.readFileSync(artifact)
     if (bytes.length<2 || bytes.toString("ascii",0,2)!=="MZ") throw Error("Invalid Windows build.")
     const info = Buffer.from(describe(dev,version,source))
+    if (build && pending) {
+      if (!originals[0]) throw Error("Missing current development build.")
+      for (const [file,content] of [[exe,bytes],[record,info]]) {
+        const target = path.join(pending,file)
+        checkPath(target)
+        const tmp = target+"."+randomUUID()+".tmp"
+        try {
+          fs.writeFileSync(tmp,content,{flag:"wx"})
+          fs.renameSync(tmp,target)
+        } finally {
+          if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+        }
+      }
+      if (describe(pending,version,source)!==info.toString()) throw Error("Pending build failed verification.")
+      replace(0,originals[0])
+      return info.toString()
+    }
     for (const i of [1,2,3]) {
       const current = fs.existsSync(files[i]) ? digest(files[i]) : null
       if (current!==(originals[i] ? hash(originals[i]) : null)) throw Error("Pair changed externally. Retry.")
@@ -124,7 +152,9 @@ function main() {
   for (const dir of [repo,base,dev,user]) checkPath(dir,true)
   const version = JSON.parse(fs.readFileSync(path.join(repo,"package.json"),"utf8")).version
   const mode = process.argv[2]
-  if (!["build","check"].includes(mode)) throw Error("Choose build or check.")
+  if (!["build","check","stage","apply"].includes(mode)) throw Error("Choose build, check, stage or apply.")
+  const pending = path.join(repo,"src-tauri/target/pending")
+  if (mode==="stage" && !fs.existsSync(pending)) fs.mkdirSync(pending)
   const env = {...process.env, AIAI_ROOT:path.join(base,"unit"), CARGO_HOME:path.join(base,"cargo"),
     CARGO_TARGET_DIR:path.join(repo,"src-tauri/target"), npm_config_cache:path.join(base,"npm")}
   env.TEMP = env.TMP = env.TMPDIR = path.join(base,"tmp")
@@ -141,7 +171,16 @@ function main() {
   let fd
   try {
     fd = fs.openSync(lock,"wx")
-    const info = pairedUpdate(dev,user,version,()=>inputs(repo),mode==="build" ? compile : null)
+    const info = pairedUpdate(dev,user,version,()=>inputs(repo),
+      mode==="build" || mode==="stage" ? compile : null,
+      mode==="apply" || mode==="stage" ? pending : null)
+    if (mode==="stage") {
+      console.log("Verified staged update. Both installed copies remain unchanged.\n"+info)
+      return
+    }
+    if (mode==="apply") {
+      for (const name of [exe,record]) fs.unlinkSync(path.join(pending,name))
+    }
     console.log("Verified developer and experiment copies\n"+info)
   } finally {
     if (fd!==undefined) { fs.closeSync(fd); fs.unlinkSync(lock) }

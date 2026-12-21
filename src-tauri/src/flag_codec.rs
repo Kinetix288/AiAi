@@ -62,7 +62,7 @@ pub fn append_dedup_layer(pairs: &mut Vec<(String, Option<String>)>, tokens: &[S
         let key = canonical_flag_key(flag_name(&flag));
         if matches!(
             key,
-            "-m" | "-c"
+            "--tools" | "--tools-runtime" | "-m" | "-c"
                 | "-ngl"
                 | "-fa"
                 | "-np"

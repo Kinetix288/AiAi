@@ -102,17 +102,6 @@ pub fn save_memory_plan(
     plan: Option<MemoryPlan>,
 ) -> Result<(), String> {
     let mut profile = mgr.get_model_profile(&model_id)?;
-    if let Some(p) = &plan {
-        p.validate()?;
-        if let Ok(meta) = crate::gguf::parse_gguf_file(&mgr.paths.resolve_path(&profile.model_path))
-        {
-            if let Some(limit) = meta.context_length.filter(|n| *n > 0 && p.context > *n) {
-                return Err(format!(
-                    "This model declares a maximum of {limit} tokens. Choose a smaller window."
-                ));
-            }
-        }
-    }
     profile.memory = plan;
     mgr.save_model_profile(&app, model_id, profile)
 }

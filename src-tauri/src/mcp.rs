@@ -183,6 +183,28 @@ async fn get_json(request: reqwest::RequestBuilder, is_search: bool) -> Result<V
 }
 
 #[tauri::command]
+pub async fn registered_pc_tools(
+    mgr: State<'_, Arc<ServerManager>>,
+) -> Result<Vec<String>, String> {
+    let port = mgr.config_clone().network.port;
+    let data = get_json(
+        http_client()?.get(format!("http://127.0.0.1:{port}/tools")),
+        false,
+    )
+    .await?;
+    let list = data
+        .get("tools")
+        .unwrap_or(&data)
+        .as_array()
+        .ok_or("Unexpected server tools response")?;
+    Ok(list
+        .iter()
+        .filter(|t| t["type"] == "server")
+        .filter_map(|t| t["tool"].as_str().map(str::to_owned))
+        .collect())
+}
+
+#[tauri::command]
 pub async fn check_search_tool(mgr: State<'_, Arc<ServerManager>>) -> Result<(), String> {
     let port = mgr.config_clone().network.port;
     let client = http_client()?;

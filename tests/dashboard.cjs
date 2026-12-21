@@ -38,6 +38,12 @@ const path = require("node:path");
               return "external-gguf";
             }
             if (cmd==="switch_model") window.selected = args.modelId;
+            if (cmd==="launch_help") return [
+              "--tools TOOL1,TOOL2,...".padEnd(40)+"available tools: read_file, exec_shell_command, write_file",
+              "-t,    --threads N".padEnd(40)+"CPU threads (default: 8)",
+              "--jinja, --no-jinja".padEnd(40)+"Chat templates"
+            ].join("\n");
+            if (cmd==="registered_pc_tools") return ["exec_shell_command"];
             if (cmd==="get_snapshot") return snap;
             if (cmd==="preferences") return {ui:{accent:"#FF4D1A",scale},downloads:{
               hf_token:"",download_connections:8,download_bandwidth_mbps:0},args:[]};
@@ -68,6 +74,14 @@ const path = require("node:path");
         console.log("Scale",scale,"tab",n,"overflow/bottom/document",dimensions);
         assert.ok(dimensions[0]<=2 && Math.abs(dimensions[1]-700)<=2 && dimensions[2]<=2);
         if(n===1){
+          await page.getByRole("button",{name:"Launch options",exact:true}).click();
+          const shell = page.getByRole("checkbox",{name:"Run commands on this PC"});
+          assert.equal(await shell.isChecked(),false);
+          await shell.check();
+          await page.getByRole("button",{name:"Save profile"}).click();
+          await page.waitForFunction(()=>window.savedProfile?.presets?.balanced?.args.includes("exec_shell_command"));
+          assert.deepEqual(await page.evaluate(()=>window.savedProfile.presets.balanced.args),["--tools","exec_shell_command"]);
+          await page.evaluate(()=>{window.savedProfile=undefined});
           const open = page.getByRole("button", {name:"Open GGUF"});
           await open.click();
           await page.waitForFunction(()=>!document.querySelector("button[title^='Select a GGUF']:disabled"));

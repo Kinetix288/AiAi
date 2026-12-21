@@ -88,3 +88,28 @@ test("follow the move and refuse ambiguous or partial experiment folders",t=>{
     fs.rmdirSync(runtime)
   }
 })
+
+test("staging preserves both copies and install rejects stale or altered bytes",t=>{
+  const {dev,user,exe,record,run}=fixture(t)
+  run(()=>{})
+  const pending=fs.mkdtempSync(path.join(os.tmpdir(),"aiai-candidate-"))
+  try {
+    let source="one"
+    const pair = build => pairedUpdate(dev,user,"0.2.0",()=>source,build,pending)
+    const stage = ()=>pair(()=>fs.writeFileSync(exe(dev),"MZcandidate"))
+    stage()
+    for(const dir of [dev,user]) assert.equal(fs.readFileSync(exe(dir),"utf8"),"MZold")
+    source="new inputs"
+    assert.throws(()=>pair(null),/stale/)
+    source="one"
+    fs.writeFileSync(exe(pending),"MZaltered")
+    assert.throws(()=>pair(null),/modified/)
+    stage()
+    pair(null)
+    for(const dir of [dev,user]) assert.equal(fs.readFileSync(exe(dir),"utf8"),"MZcandidate")
+    assert.equal(run(),fs.readFileSync(record(pending),"utf8"))
+  } finally {
+    for(const f of [exe(pending),record(pending)]) if(fs.existsSync(f))fs.unlinkSync(f)
+    fs.rmdirSync(pending)
+  }
+})

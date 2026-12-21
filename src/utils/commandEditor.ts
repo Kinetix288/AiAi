@@ -36,11 +36,11 @@ const aliases = new Map(Object.entries({
   "--ctx-size":"-c", "--model":"-m", "--gpu-layers":"-ngl", "--n-gpu-layers":"-ngl",
   "--parallel":"-np", "--flash-attn":"-fa", "--cache-type-k":"-ctk", "--cache-type-v":"-ctv"
 }))
-const fixed = new Set(["-m","--host","--port","--alias","--api-key","--hf-token","--token",
+const fixed = new Set(["-m","--host","--port","--alias","-a","-hft","--api-key","--agent","-ag","--hf-token","--token",
   "--access-token","--api-key-file","--slot-save-path","--lora","--mcp-servers-json","--mcp-servers-config"])
 const memory = new Set(["-ctk","-ctv","-np","-kvo","-nkvo","--kv-offload","--no-kv-offload",
   "--cache-ram","-cram","--cache-disk","-cdisk","--cache-disk-max-size","--kv-unified-per-slot"])
-const needsValue = new Set(["-c","-ctk","-ctv","-np","-ngl","--temp","--top-p","--top-k",
+const needsValue = new Set(["--tools","--tools-runtime","-c","-ctk","-ctv","-np","-ngl","--temp","--top-p","--top-k",
   "--min-p","--repeat-penalty","--mmproj","--threads","-t","--batch-size","-b"])
 
 function groups(tokens: string[]) {

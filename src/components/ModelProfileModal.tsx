@@ -3,7 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { FolderSearch, Plus, Save, Trash2, X } from "lucide-react";
 import type { ModelProfileConfig } from "../types";
 
+import { LaunchOptions } from "./LaunchOptions"
+import { parseHelp, current, restriction, type Option } from "../utils/launchOptions"
+
 interface ModelProfileModalProps {
+  startWithOptions:boolean
+  lan:boolean
   modelId: string;model?:DiscoveredModel;running:boolean;initialPreset:string;
   onClose: () => void;
   onError: (msg: string) => void;
@@ -14,10 +19,26 @@ import { VisualFlagEditor } from "./VisualFlagEditor";
 import { VramFitBar } from "./VramFitBar";
 import type { DiscoveredModel, VramEstimate } from "../types";
 export function ModelProfileModal({
-  modelId,model,running,initialPreset,
+  modelId,model,running,initialPreset,startWithOptions,lan,
   onClose,
   onError,
 }: ModelProfileModalProps) {
+  const [optionsOpen,setOptionsOpen]=useState(startWithOptions)
+  const [options,setOptions]=useState<Option[]>([])
+  const [optionsError,setOptionsError]=useState("")
+  const [formError,setFormError]=useState("")
+  useEffect(()=>{
+    if (!optionsOpen || options.length) return
+    let active=true
+    setOptionsError("")
+    invoke<string>("launch_help").then(text=>{
+      if(!active)return
+      const entries=parseHelp(text)
+      if(!entries.length)throw Error("No recognized options in llama-server help.")
+      setOptions(entries)
+    }).catch(e=>{if(active)setOptionsError(String(e))})
+    return ()=>{active=false}
+  },[optionsOpen,options.length])
   const [profile, setProfile] = useState<ModelProfileConfig | null>(null);
   const [preview,setPreview]=useState(initialPreset)
   const [newPresetName, setNewPresetName] = useState("");
@@ -64,6 +85,10 @@ export function ModelProfileModal({
 
   function handleFitContext(recommendedCtx: number) {
     if (!profile) return;
+    if (profile.memory) {
+      setProfile({...profile,memory:{...profile.memory,context:recommendedCtx}})
+      return
+    }
     const targetPreset = profile.presets[preview];
     if (!targetPreset) return;
     const cleaned: string[] = [];
@@ -173,6 +198,7 @@ export function ModelProfileModal({
 
   async function handleSave(restart=false, applyOnly=false) {
     if (!profile) return;
+    setFormError("")
     setSaving(true);
     try {
       let updated = profile
@@ -193,11 +219,25 @@ export function ModelProfileModal({
         setDraft(null)
       }
       if (applyOnly) return
+      for(const key of Object.keys(updated.presets)) for(const opt of options){
+        if(!opt.value || restriction(opt,updated))continue
+        const hit=current(updated,key,opt)
+        if(hit && (!hit.value.trim() || opt.value==="START END" && !/^\d+\s+\d+$/.test(hit.value))) {
+          setPreview(key)
+          setOptionsOpen(true)
+          setFormError("In "+key+", supply "+opt.value+" for "+opt.flag+" or uncheck it.")
+          return
+        }
+      }
+      if(updated.memory && (!Number.isInteger(updated.memory.context)||updated.memory.context<4096||updated.memory.context>131072)){
+        setFormError("Choose a context length from 4096 to 131072 tokens.")
+        return
+      }
       await invoke("save_model_profile",{modelId,profile:updated})
       if(restart)await invoke("restart_server")
       onClose();
     } catch (err) {
-      onError(String(err));
+      setFormError(String(err));
     } finally {
       setSaving(false);
     }
@@ -212,9 +252,13 @@ export function ModelProfileModal({
             <h2 className="text-[16px] font-semibold text-[var(--ink)]">
               Model profile
             </h2>
-            <p className="text-[13px] text-[var(--secondary)] mt-0.5">
+            <p className="text-[13px] text-[var(--secondary)] mt-0.5 break-all">
               {modelId}
             </p>
+          </div>
+          <div className="segments shrink-0">
+            <button disabled={!!draft||saving} aria-pressed={!optionsOpen} onClick={()=>setOptionsOpen(false)}>Profile</button>
+            <button disabled={!!draft||saving} aria-pressed={optionsOpen} onClick={()=>setOptionsOpen(true)}>Launch options</button>
           </div>
           <button
             type="button"
@@ -231,7 +275,11 @@ export function ModelProfileModal({
             Loading model profile...
           </div>
         ) : (
-          <fieldset disabled={!!draft || saving} className="min-w-0 min-h-0 p-6 flex flex-col gap-4 profile-fields overflow-y-auto text-[13px]">
+          <fieldset key={String(optionsOpen)} disabled={!!draft || saving} className="min-w-0 min-h-0 p-6 flex flex-col gap-4 profile-fields overflow-y-auto text-[13px]">
+            {optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
+              !options.length ? <p role="status">Reading options from your llama-server…</p> :
+              <LaunchOptions profile={profile} preset={preview} options={options} lan={lan} running={running}
+                change={p=>{setFormError("");setProfile(p)}}/> : <>
             <label className="flex flex-col gap-1.5">
               <span className="text-[12px] font-bold text-[var(--secondary)]">
                 Display Name
@@ -357,13 +405,14 @@ export function ModelProfileModal({
                 </div>
               ); })}
             </div>
+            </>}
           </fieldset>
         )}
 
 {profile&&<div className="px-5 pt-2"><VramFitBar compact estimate={vramEst} onFitContext={draft || saving ? undefined : handleFitContext}/></div>}
-{profile&&<div className="tools px-5"><select disabled={!!draft || saving} aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
+{profile&&<div className="tools px-5">Preset <select disabled={!!draft || saving} aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
 <details ref={commandPanel} className="editor command-editor">
-  <summary>Command preview{draft ? " · Unsaved edits" : ""}</summary>
+  <summary>Command preview · Edit startup command{draft ? " · Unsaved edits" : ""}</summary>
   <textarea aria-label="Command Preview" className="w-full font-mono text-xs mt-2" rows={4} spellCheck={false}
     disabled={saving || !command.length}
     value={draft?.text ?? formatCommand(command)}
@@ -382,7 +431,9 @@ export function ModelProfileModal({
     <button disabled={!command.length || !!draft} onClick={()=>navigator.clipboard.writeText(formatCommand(command))}>Copy Command</button>
   </div>
 </details>
-{running&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}</div>}
+{formError && <p role="alert" className="option-hint">{formError}</p>}
+{running&&preview===initialPreset&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}
+{running&&preview!==initialPreset&&<small>Save, then select {preview} on the dashboard to run this preset.</small>}</div>}
         {/* Modal Footer */}
         <div className="px-6 py-4 bg-[var(--well)] border-t border-[var(--line)] flex items-center justify-end gap-3">
           <button

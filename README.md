@@ -40,6 +40,22 @@ Keep the runtime's support folders beside the DLLs when preparing a portable ins
 
 If the runtime reports that a quantized V cache requires Flash Attention, try **Restart with Safe Fallback**. It uses a 16,384-token context, one slot, Q8_0 keys and F16 values with Flash Attention off. Saved profiles stay intact. For normal launches with Flash Attention explicitly off, AiAi also substitutes F16 for a quantized V cache. If a driver disables Flash Attention automatically, choose F16 in the model profile.
 
+## Launch options and PC tools
+
+Open **Dashboard > Launch options** for the selected model, or use **Models > Model profile > Launch options**. Choose the preset beneath the controls. Search by setting name, flag or description and filter by category. The list comes from the installed llama-server's help output on demand. A checkmark means the option is explicitly set. Unchecked options can still be enabled by runtime defaults. Settings with values show a field or dropdown. See **Configured only** for overrides.
+
+Some entries are informational. Flags that exit the server or were removed cannot be used for a normal launch. Use the existing model, network, credential and memory settings for managed options. Use the individual tools below in place of the broad agent proxy. Manual commands can be edited in **Command preview · Edit startup command**.
+
+### Running local commands
+
+1. Select the model and preset you want to use. Keep the server on localhost.
+2. In **Launch options > PC tools**, enable **Run commands on this PC**. The launcher adds `exec_shell_command` to `--tools`. Leave **Tool execution environment** unset for Windows. File tools can be selected individually. A shell already has access to files under your account.
+3. Choose **Save profile** and launch, or **Apply & Restart** for the running preset. Read the Windows confirmation before allowing tools for the session.
+4. Open a new chat. Use a tool-capable model and template. Check **Server Tools** in Llama Chat, enable the shell tool if needed and review tool calls. Try asking the model to run exactly `echo AIAI_SHELL_OK` once and report the output.
+5. **Check running tools** reads the live server's registered tools without executing them. To revoke access immediately, stop the server. Uncheck the tool and save before starting again.
+
+**Security:** A local client can call the tools endpoint directly. The Windows prompt authorizes the session, not individual commands. Run without elevation and avoid untrusted clients, web pages and prompts when shell or file tools are enabled. Shell commands can modify files or send data elsewhere. The launcher refuses built-in tools with LAN binding, tunnels or unrestricted origins. Selecting a tool makes it available to compatible clients. Model output and client policies determine whether it gets used.
+
 ## Editing a launch command
 
 Open **Model profile**, choose the preview preset and expand **Command preview**. Edit the command directly. Use double quotes around paths with spaces. Choose **Save profile** to persist your changes or **Apply to profile** to review them in the form first. **Discard edits** restores the last generated command. Restart the server to use saved changes.
