@@ -245,9 +245,9 @@ export function ModelProfileModal({
 
   return (
     <div role="dialog" aria-modal="true" aria-label="Model profile" className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6">
-      <div className="w-full max-w-4xl max-h-full flex flex-col rounded-2xl bg-[var(--canvas)] border border-[var(--edge)] shadow-2xl overflow-hidden">
+      <div className="profile-dialog rounded-2xl bg-[var(--canvas)] border border-[var(--edge)] shadow-2xl overflow-hidden">
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 bg-[var(--well)] border-b border-[var(--line)]">
+        <div className="flex items-center justify-between gap-3 px-6 py-4 bg-[var(--well)] border-b border-[var(--line)]">
           <div>
             <h2 className="text-[16px] font-semibold text-[var(--ink)]">
               Model profile
@@ -270,12 +270,37 @@ export function ModelProfileModal({
           </button>
         </div>
 
+        <div className="profile-scroll" key={String(optionsOpen)}>
+          {profile&&<div><VramFitBar compact estimate={vramEst} onFitContext={draft || saving ? undefined : handleFitContext}/></div>}
+          {profile&&<div className="tools">Preset <select disabled={!!draft || saving} aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
+          <details ref={commandPanel} className="editor command-editor">
+            <summary>Command preview · Edit startup command{draft ? " · Unsaved edits" : ""}</summary>
+            <textarea aria-label="Command Preview" className="w-full font-mono text-xs mt-2" rows={4} spellCheck={false}
+              disabled={saving || !command.length}
+              value={draft?.text ?? formatCommand(command)}
+              onChange={e=>{
+                const text=e.currentTarget.value
+                setCommandError("")
+                setDraft(text===formatCommand(command) ? null : {original:command,text})
+              }}/>
+            <small>Edit flags here and save the profile. New flags go to {preview}. Base, extra and memory settings affect all presets. Keep the executable, model, network and credentials unchanged.</small>
+            {commandError && <p role="alert" className="text-[var(--danger)]">{commandError}</p>}
+            <div className="row">
+              {draft && <>
+                <button disabled={saving} onClick={()=>handleSave(false,true)}>Apply to profile</button>
+                <button disabled={saving} onClick={()=>{setDraft(null);setCommandError("")}}>Discard edits</button>
+              </>}
+              <button disabled={!command.length || !!draft} onClick={()=>navigator.clipboard.writeText(formatCommand(command))}>Copy Command</button>
+            </div>
+          </details>
+          {running&&preview===initialPreset&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}
+          {running&&preview!==initialPreset&&<small>Save, then select {preview} on the dashboard to run this preset.</small>}</div>}
         {!profile ? (
           <div className="p-6 text-[13px] text-[var(--secondary)]">
             Loading model profile...
           </div>
         ) : (
-          <fieldset key={String(optionsOpen)} disabled={!!draft || saving} className="min-w-0 min-h-0 p-6 flex flex-col gap-4 profile-fields overflow-y-auto text-[13px]">
+          <fieldset disabled={!!draft || saving} className="min-w-0 flex flex-col gap-4 profile-fields text-[13px]">
             {optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
               !options.length ? <p role="status">Reading options from your llama-server…</p> :
               <LaunchOptions profile={profile} preset={preview} options={options} lan={lan} running={running}
@@ -313,7 +338,7 @@ export function ModelProfileModal({
                     setProfile({ ...profile, lora_path: e.target.value })
                   }
                   placeholder="Optional companion style LoRA"
-                  className="flex-1 h-[40px] rounded-lg bg-[var(--well)] border border-[var(--line)] px-3.5 text-[13px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
+                  className="min-w-0 flex-1 h-[40px] rounded-lg bg-[var(--well)] border border-[var(--line)] px-3.5 text-[13px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="button"
@@ -392,7 +417,7 @@ export function ModelProfileModal({
                         })
                       }
                       placeholder="Preset LoRA override (.gguf)"
-                      className="flex-1 h-[38px] rounded-lg bg-[var(--canvas)] border border-[var(--line)] px-3 text-[13px] text-[var(--secondary)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
+                      className="min-w-0 flex-1 h-[38px] rounded-lg bg-[var(--canvas)] border border-[var(--line)] px-3 text-[13px] text-[var(--secondary)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
                     />
                     <button
                       type="button"
@@ -409,33 +434,10 @@ export function ModelProfileModal({
           </fieldset>
         )}
 
-{profile&&<div className="px-5 pt-2"><VramFitBar compact estimate={vramEst} onFitContext={draft || saving ? undefined : handleFitContext}/></div>}
-{profile&&<div className="tools px-5">Preset <select disabled={!!draft || saving} aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
-<details ref={commandPanel} className="editor command-editor">
-  <summary>Command preview · Edit startup command{draft ? " · Unsaved edits" : ""}</summary>
-  <textarea aria-label="Command Preview" className="w-full font-mono text-xs mt-2" rows={4} spellCheck={false}
-    disabled={saving || !command.length}
-    value={draft?.text ?? formatCommand(command)}
-    onChange={e=>{
-      const text=e.currentTarget.value
-      setCommandError("")
-      setDraft(text===formatCommand(command) ? null : {original:command,text})
-    }}/>
-  <small>Edit flags here and save the profile. New flags go to {preview}. Base, extra and memory settings affect all presets. Keep the executable, model, network and credentials unchanged.</small>
-  {commandError && <p role="alert" className="text-[var(--danger)]">{commandError}</p>}
-  <div className="row">
-    {draft && <>
-      <button disabled={saving} onClick={()=>handleSave(false,true)}>Apply to profile</button>
-      <button disabled={saving} onClick={()=>{setDraft(null);setCommandError("")}}>Discard edits</button>
-    </>}
-    <button disabled={!command.length || !!draft} onClick={()=>navigator.clipboard.writeText(formatCommand(command))}>Copy Command</button>
-  </div>
-</details>
-{formError && <p role="alert" className="option-hint">{formError}</p>}
-{running&&preview===initialPreset&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}
-{running&&preview!==initialPreset&&<small>Save, then select {preview} on the dashboard to run this preset.</small>}</div>}
+        </div>
         {/* Modal Footer */}
         <div className="px-6 py-4 bg-[var(--well)] border-t border-[var(--line)] flex items-center justify-end gap-3">
+          {formError && <p role="alert" className="option-hint mr-auto min-w-0 max-h-16 overflow-auto">{formError}</p>}
           <button
             type="button"
             onClick={onClose}

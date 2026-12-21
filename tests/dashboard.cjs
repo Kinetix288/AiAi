@@ -4,6 +4,29 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
+// Runs in the browser with both the command editor and base arguments expanded.
+function checkProfileLayout(dialog) {
+  const area = dialog.querySelector(".profile-scroll");
+  const rect = el => el.getBoundingClientRect();
+  const panel = dialog.querySelector(".fit-panel");
+  const command = dialog.querySelector(".command-editor");
+  const base = dialog.querySelector(".profile-fields details[open]");
+  const footer = area.nextElementSibling;
+  if (rect(panel).bottom > rect(command).top || rect(command).bottom > rect(base).top)
+    throw Error("Profile panels overlap");
+  if (area.scrollWidth > area.clientWidth + 2 || rect(area).bottom > rect(footer).top + 1 ||
+      rect(footer).bottom > innerHeight + 1) throw Error("Profile controls clipped");
+  const slider = base.querySelector("input[type=range]");
+  slider.scrollIntoView({block:"center"});
+  const {left,top,width,height} = rect(slider);
+  if (document.elementFromPoint(left+width/2,top+height/2) !== slider)
+    throw Error("Profile slider covered");
+  area.scrollTop = area.scrollHeight;
+  if (rect(area.querySelector("fieldset")).bottom > rect(footer).top + 1)
+    throw Error("Last preset unreachable");
+  area.scrollTop = 0;
+}
+
 (async () => {
   const browser = await chromium.launch({ channel: "msedge", headless: true });
   try {
@@ -44,6 +67,11 @@ const path = require("node:path");
               "--jinja, --no-jinja".padEnd(40)+"Chat templates"
             ].join("\n");
             if (cmd==="registered_pc_tools") return ["exec_shell_command"];
+            if (cmd==="estimate_vram_fit") return {
+              status:"overflow", weights_mb:25800, kv_cache_mb:2048, overhead_mb:1300,
+              total_mb:29148, ceiling_mb:20480, headroom_mb:-8668, recommended_context:null,
+              advice:"Reduce GPU offload or choose a smaller quant.", source:"gguf_exact"
+            };
             if (cmd==="get_snapshot") return snap;
             if (cmd==="preferences") return {ui:{accent:"#FF4D1A",scale},downloads:{
               hf_token:"",download_connections:8,download_bandwidth_mbps:0},args:[]};
@@ -105,6 +133,8 @@ const path = require("node:path");
           await page.locator(".command-editor summary").click();
           const line = page.getByLabel("Command Preview",{exact:true});
           await page.waitForFunction(()=>document.querySelector(".command-editor textarea")?.value.includes("8080"));
+          await page.locator(".profile-scroll .fit-panel").waitFor();
+          await page.locator('[aria-label="Model profile"]').evaluate(checkProfileLayout);
           const original = await line.inputValue();
           await line.fill(original.replace("8080","9090"));
           await page.getByText("Apply to profile",{exact:true}).click();

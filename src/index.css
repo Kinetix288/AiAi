@@ -149,7 +149,6 @@ progress::-webkit-progress-value {background:var(--accent)}
 .tools button,.tools input:not([type=checkbox],[type=range],[type=color]),.tools textarea,.tools select {
   background:var(--well);border:1px solid var(--line);padding:7px 11px;min-width:0;max-width:100%
 }
-.command-editor {max-height:36vh;overflow:auto}
 .command-editor textarea {display:block;resize:vertical;min-height:4rem;line-height:1.45}
 .command-editor textarea:focus {outline:1px solid var(--accent)}
 .command-editor [role=alert] {color:var(--danger,#f39d90);overflow-wrap:anywhere}
@@ -182,8 +181,16 @@ progress::-webkit-progress-value {background:var(--accent)}
 .search-fields>input:first-child {flex-grow:3}
 [aria-label="Commands"] {width:min(540px,92cqw);padding:14px}
 [aria-label="Commands"] button {background:transparent;border:0}
-[aria-label="Model profile"]>div {max-width:min(880px,100%);overflow-wrap:anywhere}
-[aria-label="Model profile"] .overflow-y-auto {min-height:0}
+/* Keep the native fieldset in normal flow. Only the middle grid track scrolls. */
+.profile-dialog {
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;
+  width:min(880px,100%);height:100%;min-height:0;overflow-wrap:anywhere
+}
+.profile-scroll {min-height:0;overflow:auto;padding:16px 22px 22px;scrollbar-gutter:stable}
+.profile-scroll .tools select {margin-block:8px;max-width:100%}
+.profile-scroll .tools>.editor {margin-bottom:10px}
+.profile-fields {padding:0;margin:6px 0 0;border:0}
+.profile-dialog>div:last-child button {flex-shrink:0}
 @container (max-width:1020px) {
   .workspace {padding:20px;--gap:12px;--inset:16px}
   .dashboard nav {padding-inline:8px}
@@ -205,12 +212,6 @@ progress::-webkit-progress-value {background:var(--accent)}
 }
 
 ::selection {background:var(--accent-soft);color:var(--ink)}
-.profile-fields>* {flex-shrink:0}
-[aria-label="Model profile"]>div {overflow-y:auto}
-[aria-label="Model profile"]>div>:not(.profile-fields) {flex-shrink:0}
-[aria-label="Model profile"] .profile-fields {min-height:180px}
-[aria-label="Model profile"] .tools select {margin-block:8px}
-[aria-label="Model profile"] .tools>.editor {margin-bottom:10px}
 .benchmark-table {table-layout:fixed}
 .benchmark-table :is(th,td) {padding:8px 4px;overflow-wrap:anywhere}
 .benchmark-table th {text-transform:none;letter-spacing:0}

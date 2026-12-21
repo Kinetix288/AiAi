@@ -2,6 +2,12 @@
 
 ## Current State & Resume Pointer
 
+### Model profile layout fix, 2026-12-21
+
+- **Branch** `feat/searxng-mcp`. The user applied the previous 53E1F0C6 build and reported overlapping controls. Model profile now has one scrollable middle section with the VRAM estimate and command editor above the settings. Header and save actions stay visible. No runtime or personal configuration changes.
+- **Staged** 8,600,576 bytes, SHA-256 `48389488AE8B387A980CB252C9F2910C37BF438C9C60224DBF01C6E617A70ED2`. The sandbox cannot install into the experiment folder. Check `npm.cmd run check:pair` for this hash. If pending, quit both copies and run `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` from user PowerShell. Confirm the original profile in Windows after installation.
+- **Checks** TypeScript, Vite, optimized Windows build and 13 Node tests passed. Mocked Edge tested 4 sizes at 100%, 110% and 125% with an overflow estimate and expanded command editor. Checked slider hit testing, panel positions, last preset reachability, fixed footer, command editing and shell options. Protected live executable hash unchanged.
+
 ### Launch options and PC tools, 2026-12-21
 
 - **Install status** - The sandbox denied a write probe to `E:\AiAI launcher`. The update was staged with both installed files left on the previous build. Check `node scripts/paired-build.mjs check` first in case the user has since applied it. If still pending, quit AiAi from the tray and use `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` in the user's PowerShell. The staged launcher is 8,600,576 bytes, SHA-256 `53E1F0C6F91B470785972133FFCC0A3751AD46ED2B6F3CA51AFF4D2A1E2AD582`. The installer script verifies content and source inputs and updates both copies. User settings and live E:\AIAI files were untouched.
