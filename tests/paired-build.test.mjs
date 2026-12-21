@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
-import {pairedUpdate} from "../scripts/paired-build.mjs"
+import {pairedUpdate,experimentDirectory} from "../scripts/paired-build.mjs"
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),"aiai-pair-"))
@@ -68,4 +68,23 @@ test("external metadata change during build rolls back both executables",t=>{
   for (const dir of [dev,user]) assert.equal(fs.readFileSync(exe(dir),"utf8"),"MZold")
   assert.equal(fs.readFileSync(record(dev),"utf8"),prior)
   assert.equal(fs.readFileSync(record(user),"utf8"),"external")
+})
+
+test("follow the move and refuse ambiguous or partial experiment folders",t=>{
+  const {dev,user,exe,run} = fixture(t)
+  run(()=>{})
+  assert.throws(()=>experimentDirectory(dev,user),/exactly one/)
+  fs.unlinkSync(exe(dev))
+  assert.throws(()=>experimentDirectory(dev,user),/Incomplete/)
+  const runtime = path.join(user,"llama-cpp-rocm")
+  const server = path.join(runtime,"llama-server.exe")
+  fs.mkdirSync(runtime)
+  fs.writeFileSync(server,"demo")
+  try {
+    assert.equal(experimentDirectory(dev,user),user)
+    assert.equal(experimentDirectory(user,dev),user)
+  } finally {
+    fs.unlinkSync(server)
+    fs.rmdirSync(runtime)
+  }
 })

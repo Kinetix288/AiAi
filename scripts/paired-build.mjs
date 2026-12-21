@@ -102,13 +102,25 @@ export function pairedUpdate(dev, user, version, fingerprint, build) {
   }
 }
 
+// During the one-time move never create a second user installation.
+export function experimentDirectory(destination, previous) {
+  const found = [destination,previous].filter(dir=>fs.existsSync(path.join(dir,exe)))
+  if (found.length!==1) throw Error("Expected exactly one experiment launcher. Check the move before updating.")
+  const dir = found[0]
+  checkPath(dir,true)
+  for (const name of [record,"config.toml","llama-cpp-rocm/llama-server.exe"]) {
+    if (!fs.existsSync(path.join(dir,name))) throw Error("Incomplete experiment folder: " + dir)
+  }
+  return dir
+}
+
 function main() {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..")
   const base = path.dirname(repo)
   if (process.platform!=="win32" || path.relative("E:/workspace/release020/repo",repo)!=="")
     throw Error("Run from the paired E: development checkout only.")
   const dev = path.join(repo,"src-tauri/target/release")
-  const user = path.join(base,"Search Preview")
+  const user = experimentDirectory("E:/AiAI launcher",path.join(base,"Search Preview"))
   for (const dir of [repo,base,dev,user]) checkPath(dir,true)
   const version = JSON.parse(fs.readFileSync(path.join(repo,"package.json"),"utf8")).version
   const mode = process.argv[2]
