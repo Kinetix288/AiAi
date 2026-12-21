@@ -111,6 +111,10 @@ pub fn configure(
         "timeout_ms": 20000
     }}});
     if remember {
+        config["mcpServers"]["searxng"]["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("--remember-sources"));
         config["mcpServers"]["searxng"]["env"] = json!({"AIAI_SOURCE_ROOT":paths.root});
     }
     args.push("--mcp-servers-json".into());
@@ -428,6 +432,18 @@ mod tests {
         assert_eq!(
             value["mcpServers"]["searxng"]["args"],
             json!(["--aiai-searxng", "192.168.0.9:8080"])
+        );
+        assert!(value["mcpServers"]["searxng"]["env"].is_null());
+        let mut enabled = local.clone();
+        configure(&paths, &mut enabled, true).unwrap();
+        let opt_in: Value = serde_json::from_str(enabled[3].to_str().unwrap()).unwrap();
+        assert_eq!(
+            opt_in["mcpServers"]["searxng"]["args"][2],
+            "--remember-sources"
+        );
+        assert_eq!(
+            opt_in["mcpServers"]["searxng"]["env"]["AIAI_SOURCE_ROOT"],
+            json!(root)
         );
         for mut overridden in [
             args,

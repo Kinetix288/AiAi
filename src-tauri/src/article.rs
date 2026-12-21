@@ -215,8 +215,25 @@ fn parse_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+fn redirect_target(current: &Url, location: &str, visited: &[Url]) -> Result<Url, String> {
+    if visited.len() >= 4 {
+        return Err("Too many article redirects.".into());
+    }
+    let raw = current
+        .join(location)
+        .map_err(|_| "Invalid article redirect")?;
+    let next = parse_url(raw.as_str())?;
+    if next.origin() != current.origin() {
+        return Err("Article redirected to a different site. Use a direct publisher URL.".into());
+    }
+    if visited.contains(&next) {
+        return Err("Article redirect loop.".into());
+    }
+    Ok(next)
+}
+
 pub async fn read(args: &Value, verify: bool) -> Result<String, String> {
-    let url = parse_url(args["url"].as_str().ok_or("Missing URL")?)?;
+    let mut url = parse_url(args["url"].as_str().ok_or("Missing URL")?)?;
     let domain = url.domain().ok_or("Missing hostname")?.to_owned();
     let quote = if verify {
         Some(args["quote"].as_str().ok_or("Missing quote")?)
@@ -248,12 +265,31 @@ pub async fn read(args: &Value, verify: bool) -> Result<String, String> {
         .user_agent(concat!("AiAi-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "HTTP initialization failed")?;
-    let mut res = client
-        .get(url.clone())
-        .header("Accept", "text/html")
-        .send()
-        .await
-        .map_err(|_| "Article connection failed. Do not cite an unread page.")?;
+    // Keep a single deadline, pinned DNS answers and HTTPS origin across all hops.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(11);
+    let mut visited = vec![url.clone()];
+    let mut res = loop {
+        let remaining = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .ok_or("Article request timed out.")?;
+        let response = client
+            .get(url.clone())
+            .timeout(remaining)
+            .header("Accept", "text/html")
+            .send()
+            .await
+            .map_err(|_| "Article connection failed. Do not cite an unread page.")?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            break response;
+        }
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .ok_or("Article redirect missing Location.")?;
+        url = redirect_target(&url, location, &visited)?;
+        visited.push(url.clone());
+    };
     if !res.status().is_success() {
         return Err(format!(
             "Article HTTP {}. Use a direct accessible URL.",
@@ -337,6 +373,30 @@ mod tests {
         let v = article(&html, "url", 2200, None).unwrap();
         assert_eq!(v["text"], "\u{010d}".repeat(10));
         assert!(v["next_offset"].is_null());
+    }
+
+    #[test]
+    fn redirects_stay_on_the_pinned_origin_and_stop_at_three() {
+        let start = parse_url("https://news.example/old/index").unwrap();
+        let initial = std::slice::from_ref(&start);
+        let next = redirect_target(&start, "../new#top", initial).unwrap();
+        assert_eq!(next.as_str(), "https://news.example/new");
+        for bad in [
+            "#again",
+            "//other.example/",
+            "http://news.example/",
+            "https://news.example:8443/",
+            "https://user@news.example/",
+            "//127.0.0.1/",
+        ] {
+            assert!(redirect_target(&start, bad, initial).is_err(), "{bad}");
+        }
+        let mut visited = vec![start.clone(), next.clone()];
+        assert!(redirect_target(&next, "/old/index", &visited).is_err());
+        for path in ["/three", "/four"] {
+            visited.push(redirect_target(&next, path, &visited).unwrap());
+        }
+        assert!(redirect_target(&next, "/five", &visited).is_err());
     }
 
     #[test]

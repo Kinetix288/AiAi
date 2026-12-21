@@ -1,6 +1,6 @@
 // Run with an isolated AiAi build and a local copy of llama-server. No GGUF or external network needed.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -36,11 +36,24 @@ async function test() {
   let child;
   try {
     const endpoint = "127.0.0.1:" + await listen(fixture);
+    // A stale environment variable must not expose earlier research to a model
+    // whose profile has recall disabled, even for an explicit tools/call.
+    const disabled = spawnSync(launcher, ["--aiai-searxng", endpoint], {
+      cwd:root, env:{...process.env,AIAI_ROOT:root,AIAI_SOURCE_ROOT:root},
+      timeout:8000, encoding:"utf8", input:[
+        {jsonrpc:"2.0",id:1,method:"tools/list"},
+        {jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"recall",arguments:{query:"example"}}},
+      ].map(v=>JSON.stringify(v)).join("\n")+"\n",
+    });
+    assert.equal(disabled.status,0);
+    const [available,denied] = disabled.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
+    assert.deepEqual(available.result.tools.map(t=>t.name),["search","fetch","verify"]);
+    assert.match(denied.error.message,/disabled/i);
     const probe = http.createServer();
     const port = await listen(probe);
     await new Promise(resolve => probe.close(resolve));
     const config = { mcpServers: { searxng: {
-      command: launcher, args: ["--aiai-searxng", endpoint], timeout_ms: 20000, env: { AIAI_SOURCE_ROOT: root },
+      command: launcher, args: ["--aiai-searxng", endpoint, "--remember-sources"], timeout_ms: 20000, env: { AIAI_SOURCE_ROOT: root },
     } } };
     child = spawn(llama, [
       "--models-dir", models, "--no-models-autoload", "--offline",
@@ -70,6 +83,21 @@ async function test() {
     }
     const recall = await call("searxng_recall", {query:"example"});
     assert.deepEqual(JSON.parse(recall.plain_text_response).saved_sources, []);
+    const dir = path.join(root,"cache","evidence");
+    fs.mkdirSync(dir,{recursive:true});
+    const source = {url:"https://example.org/library",quote:"The library opened with 47 desks.",
+      published_date:"2026-10-12",quote_found:true,evidence_id:"f".repeat(32)};
+    fs.writeFileSync(path.join(dir,source.evidence_id+".json"),JSON.stringify(source));
+    fs.writeFileSync(path.join(dir,"a".repeat(32)+".json"),JSON.stringify({...source,quote_found:false}));
+    fs.writeFileSync(path.join(dir,"b".repeat(32)+".json"),"{truncated");
+    for (const query of [source.evidence_id,"library 47"]) {
+      const result = await call("searxng_recall", {query});
+      const saved = JSON.parse(result.plain_text_response).saved_sources;
+      assert.equal(saved.length,1);
+      assert.equal(saved[0].quote,source.quote);
+      assert.equal(saved[0].published_date,source.published_date);
+      assert.equal(saved[0].url,source.url);
+    }
     const data = await call("searxng_search", {query:"foo & bar"});
     assert.equal(JSON.parse(data.plain_text_response).results[0].snippet, "fixture");
     const week = JSON.parse((await call("searxng_search", {query:"week",time_range:"week"})).plain_text_response);
