@@ -5,7 +5,7 @@
 ### Model profile layout fix, 2026-12-21
 
 - **Branch** `feat/searxng-mcp`. The user applied the previous 53E1F0C6 build and reported overlapping controls. Model profile now has one scrollable middle section with the VRAM estimate and command editor above the settings. Header and save actions stay visible. No runtime or personal configuration changes.
-- **Staged** 8,600,576 bytes, SHA-256 `48389488AE8B387A980CB252C9F2910C37BF438C9C60224DBF01C6E617A70ED2`. The sandbox cannot install into the experiment folder. Check `npm.cmd run check:pair` for this hash. If pending, quit both copies and run `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` from user PowerShell. Confirm the original profile in Windows after installation.
+- **Installed and verified** Both copies match build 7cc9f1d, 8,600,576 bytes, SHA-256 `48389488AE8B387A980CB252C9F2910C37BF438C9C60224DBF01C6E617A70ED2`. After the user added the experiment folder, `npm.cmd run check:pair` passed. No pending install. The original profile still needs a visual check in the Windows app.
 - **Checks** TypeScript, Vite, optimized Windows build and 13 Node tests passed. Mocked Edge tested 4 sizes at 100%, 110% and 125% with an overflow estimate and expanded command editor. Checked slider hit testing, panel positions, last preset reachability, fixed footer, command editing and shell options. Protected live executable hash unchanged.
 
 ### Launch options and PC tools, 2026-12-21
