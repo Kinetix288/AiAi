@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderSearch, Plus, Save, Trash2, X } from "lucide-react";
 import type { ModelProfileConfig } from "../types";
@@ -9,7 +9,8 @@ interface ModelProfileModalProps {
   onError: (msg: string) => void;
 }
 
-import { VisualFlagEditor, Preview } from "./VisualFlagEditor";
+import { editCommand, formatCommand, verifyCommand, type CommandDraft } from "../utils/commandEditor"
+import { VisualFlagEditor } from "./VisualFlagEditor";
 import { VramFitBar } from "./VramFitBar";
 import type { DiscoveredModel, VramEstimate } from "../types";
 export function ModelProfileModal({
@@ -20,6 +21,22 @@ export function ModelProfileModal({
   const [profile, setProfile] = useState<ModelProfileConfig | null>(null);
   const [preview,setPreview]=useState(initialPreset)
   const [newPresetName, setNewPresetName] = useState("");
+  const commandPanel = useRef<HTMLDetailsElement>(null)
+  const [command,setCommand] = useState<string[]>([])
+  const [draft,setDraft] = useState<CommandDraft|null>(null)
+  const [commandError,setCommandError] = useState("")
+  useEffect(()=>{
+    let active = true
+    setCommand([])
+    setCommandError("")
+    if (!profile) return
+    const timer = setTimeout(()=>{
+      invoke<string[]>("preview_command",{profile,preset:preview})
+        .then(args=>{if(active)setCommand(args)})
+        .catch(()=>{if(active)setCommandError("Could not generate command preview.")})
+    },100)
+    return ()=>{active=false; clearTimeout(timer)}
+  },[profile,preview])
   const [saving, setSaving] = useState(false);
   const [vramEst, setVramEst] = useState<VramEstimate | null>(null);
 
@@ -154,11 +171,29 @@ export function ModelProfileModal({
 
   }
 
-  async function handleSave(restart=false) {
+  async function handleSave(restart=false, applyOnly=false) {
     if (!profile) return;
     setSaving(true);
     try {
-      await invoke("save_model_profile",{modelId,profile})
+      let updated = profile
+      if (draft) {
+        try {
+          updated = editCommand(profile,preview,draft)
+          const actual = await invoke<string[]>("preview_command",{profile:updated,preset:preview})
+          verifyCommand(draft.text, actual)
+        } catch (error) {
+          if (commandPanel.current) {
+            commandPanel.current.open = true
+            commandPanel.current.scrollIntoView({block:"nearest"})
+          }
+          setCommandError(error instanceof Error ? error.message : String(error))
+          return
+        }
+        setProfile(updated)
+        setDraft(null)
+      }
+      if (applyOnly) return
+      await invoke("save_model_profile",{modelId,profile:updated})
       if(restart)await invoke("restart_server")
       onClose();
     } catch (err) {
@@ -196,7 +231,7 @@ export function ModelProfileModal({
             Loading model profile...
           </div>
         ) : (
-          <div className="p-6 flex flex-col gap-4 profile-fields overflow-y-auto text-[13px]">
+          <fieldset disabled={!!draft || saving} className="min-w-0 min-h-0 p-6 flex flex-col gap-4 profile-fields overflow-y-auto text-[13px]">
             <label className="flex flex-col gap-1.5">
               <span className="text-[12px] font-bold text-[var(--secondary)]">
                 Display Name
@@ -322,12 +357,31 @@ export function ModelProfileModal({
                 </div>
               ); })}
             </div>
-          </div>
+          </fieldset>
         )}
 
-{profile&&<div className="px-5 pt-2"><VramFitBar compact estimate={vramEst} onFitContext={handleFitContext}/></div>}
-{profile&&<div className="tools px-5"><select aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
-<details className="editor"><summary>Command preview</summary><Preview profile={profile} preset={preview}/></details>
+{profile&&<div className="px-5 pt-2"><VramFitBar compact estimate={vramEst} onFitContext={draft || saving ? undefined : handleFitContext}/></div>}
+{profile&&<div className="tools px-5"><select disabled={!!draft || saving} aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
+<details ref={commandPanel} className="editor command-editor">
+  <summary>Command preview{draft ? " · Unsaved edits" : ""}</summary>
+  <textarea aria-label="Command Preview" className="w-full font-mono text-xs mt-2" rows={4} spellCheck={false}
+    disabled={saving || !command.length}
+    value={draft?.text ?? formatCommand(command)}
+    onChange={e=>{
+      const text=e.currentTarget.value
+      setCommandError("")
+      setDraft(text===formatCommand(command) ? null : {original:command,text})
+    }}/>
+  <small>Edit flags here and save the profile. New flags go to {preview}. Base, extra and memory settings affect all presets. Keep the executable, model, network and credentials unchanged.</small>
+  {commandError && <p role="alert" className="text-[var(--danger)]">{commandError}</p>}
+  <div className="row">
+    {draft && <>
+      <button disabled={saving} onClick={()=>handleSave(false,true)}>Apply to profile</button>
+      <button disabled={saving} onClick={()=>{setDraft(null);setCommandError("")}}>Discard edits</button>
+    </>}
+    <button disabled={!command.length || !!draft} onClick={()=>navigator.clipboard.writeText(formatCommand(command))}>Copy Command</button>
+  </div>
+</details>
 {running&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}</div>}
         {/* Modal Footer */}
         <div className="px-6 py-4 bg-[var(--well)] border-t border-[var(--line)] flex items-center justify-end gap-3">

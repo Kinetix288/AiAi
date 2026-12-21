@@ -40,6 +40,14 @@ Keep the runtime's support folders beside the DLLs when preparing a portable ins
 
 If the runtime reports that a quantized V cache requires Flash Attention, try **Restart with Safe Fallback**. It uses a 16,384-token context, one slot, Q8_0 keys and F16 values with Flash Attention off. Saved profiles stay intact. For normal launches with Flash Attention explicitly off, AiAi also substitutes F16 for a quantized V cache. If a driver disables Flash Attention automatically, choose F16 in the model profile.
 
+## Editing a launch command
+
+Open **Model profile**, choose the preview preset and expand **Command preview**. Edit the command directly. Use double quotes around paths with spaces. Choose **Save profile** to persist your changes or **Apply to profile** to review them in the form first. **Discard edits** restores the last generated command. Restart the server to use saved changes.
+
+New flags go into the selected preset. Existing flags change in the argument section that supplied them. Editing a shared base or extra flag affects other presets. When a memory profile is enabled, editing `-c` changes the shared context window. Use **Preferences > Memory & context** for the other managed memory settings. The executable, model, network, credentials, managed slots and adapter paths stay under launcher control.
+
+The editor compares the result with the launcher-generated arguments before accepting it. It does not execute a shell or check whether your installed llama-server supports every custom flag.
+
 ## Memory and context
 
 In **Preferences > Memory & context**, select a window for the active model, save and restart the server. Performance uses 16K tokens, Balanced 32K and Long context 64K. Select up to 128K manually if the model and hardware allow it. The dashboard shows slot usage when the server reports it. An idle slot can still contain the last prompt.

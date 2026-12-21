@@ -46,7 +46,8 @@ const path = require("node:path");
             if (cmd==="save_memory_plan") { window.savedPlan=args.plan; return null; }
             if (cmd==="get_model_profile") return {...model,preset_order:model.presets,base_args:[],
               extra_args:[],lora_path:"",presets:{balanced:{args:[],lora_path:""},creative:{args:[],lora_path:""}}};
-            if (cmd==="preview_command") return ["llama-server"];
+            if (cmd==="save_model_profile") {window.savedProfile=args.profile; return null}
+            if (cmd==="preview_command") return ["llama-server","-m","Model File.gguf","--port","8080",...(args.profile?.presets[args.preset]?.args??[])];
             if (cmd==="read_active_log_tail") return {content:"",next_offset:0,path:""};
             return null;
           }
@@ -87,7 +88,17 @@ const path = require("node:path");
           await page.waitForSelector('[aria-label="Model profile"]');
           await page.getByText("Duplicate Preset",{exact:true}).first().click();
           await page.waitForSelector("text=balanced_copy");
-          await page.keyboard.press("Escape");
+          await page.locator(".command-editor summary").click();
+          const line = page.getByLabel("Command Preview",{exact:true});
+          await page.waitForFunction(()=>document.querySelector(".command-editor textarea")?.value.includes("8080"));
+          const original = await line.inputValue();
+          await line.fill(original.replace("8080","9090"));
+          await page.getByText("Apply to profile",{exact:true}).click();
+          await page.locator(".command-editor [role=alert]").waitFor();
+          await line.fill(original+" --temp 0.6");
+          await page.getByText("Save profile",{exact:true}).click();
+          await page.waitForFunction(()=>window.savedProfile);
+          assert.deepEqual(await page.evaluate(()=>window.savedProfile.presets.balanced_copy.args),["--temp","0.6"]);
           await page.waitForSelector('[aria-label="Model profile"]',{state:"hidden"});
         }
         if(n===5){

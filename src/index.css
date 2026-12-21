@@ -149,6 +149,10 @@ progress::-webkit-progress-value {background:var(--accent)}
 .tools button,.tools input:not([type=checkbox],[type=range],[type=color]),.tools textarea,.tools select {
   background:var(--well);border:1px solid var(--line);padding:7px 11px;min-width:0;max-width:100%
 }
+.command-editor {max-height:36vh;overflow:auto}
+.command-editor textarea {display:block;resize:vertical;min-height:4rem;line-height:1.45}
+.command-editor textarea:focus {outline:1px solid var(--accent)}
+.command-editor [role=alert] {color:var(--danger,#f39d90);overflow-wrap:anywhere}
 .tools input[type=number] {width:96px}
 .tools button:hover,.tools input:focus {border-color:var(--edge)}
 .tools .slider {display:grid;grid-template-columns:125px 1fr 60px;gap:12px;margin:8px 0}
