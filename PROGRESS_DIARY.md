@@ -2,6 +2,8 @@
 
 ## Current State & Resume Pointer
 
+- **Test safety** - The local compaction script now checks free RAM before each request and every 500 ms while waiting. Below 2.5 GiB it cancels only its own request. It cannot protect the separate model loading step. Three simulated checks passed via `node tests/compaction-memory.test.cjs`. No launcher changes in this pass. The revised attribution prompts still need an idle-machine Qwen run.
+
 - **Preview** - `feat/searxng-mcp`, 2026-12-21. Run `E:\workspace\release020\Search Preview\aiai-launcher.exe` (8,557,568 bytes, SHA-256 `1FE335E90670CFE7EB977835A363B597EA54281A8EB467FBA2BB2B206BE90F1A`). Earlier preview paths are historical. The live executable retained its original SHA-256. No installer, merge or tag.
 - **Memory** - The 16K Czech news session compacted at 13,406 tokens. Set the preview's active Qwen model to Balanced 32K with GPU KV, one slot, Q8 keys, F16 values and a 2 GiB RAM prompt cache. Original model flags preserved. SSD prompt caching and cross-chat source recall remain opt-in in Preferences. The context indicator uses active or cached slot data. Prompt reuse does not extend the active window.
 - **Article redirects and privacy** - The reader follows up to three same-origin HTTPS redirects with a shared deadline and pinned addresses. It rejects loops, credentials and other origins. Managed source storage requires both an explicit child argument and a root. Offline tests confirmed that a stale environment variable alone cannot enable recall. With opt-in, lookup by ID or keywords found the matching passage and ignored corrupt and unmatched records.
