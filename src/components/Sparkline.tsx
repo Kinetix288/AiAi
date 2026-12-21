@@ -39,16 +39,16 @@ export function Sparkline({ samples, active }: SparklineProps) {
 
   return (
     <div className="mt-auto">
-      <div className="flex items-center justify-between text-[12px] font-mono text-[#9AA1AE] mb-1.5 tabular-nums">
+      <div className="flex items-center justify-between text-[12px] text-[var(--secondary)] mb-1.5 tabular-nums">
         <span className="uppercase tracking-[0.08em] font-semibold">
           TOK/S TRACE ({Math.min(clean.length, 30)}/30)
         </span>
-        <span className="text-[#5C6370]">
+        <span className="text-[var(--muted)]">
           {hasTrace ? `PEAK ${maxVal.toFixed(1)}` : "FLATLINE"}
         </span>
       </div>
 
-      <div className="relative bg-[#121316] border border-[#262930] rounded-lg overflow-hidden">
+      <div className="relative bg-[var(--canvas)] border border-[var(--line)] rounded-lg overflow-hidden">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-[76px] block"
@@ -61,7 +61,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
             y1={padTop}
             x2={width}
             y2={padTop}
-            stroke="#262930"
+            stroke="var(--line)"
             strokeWidth="1"
             strokeDasharray="3 4"
           />
@@ -70,7 +70,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
             y1={padTop + innerH / 2}
             x2={width}
             y2={padTop + innerH / 2}
-            stroke="#262930"
+            stroke="var(--line)"
             strokeWidth="1"
             strokeDasharray="3 4"
           />
@@ -79,7 +79,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
             y1={height - padBottom}
             x2={width}
             y2={height - padBottom}
-            stroke="#262930"
+            stroke="var(--line)"
             strokeWidth="1"
           />
 
@@ -106,7 +106,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
               y1={height - padBottom}
               x2={width}
               y2={height - padBottom}
-              stroke="#343842"
+              stroke="var(--edge)"
               strokeWidth="2"
             />
           )}
@@ -114,7 +114,7 @@ export function Sparkline({ samples, active }: SparklineProps) {
 
         {!hasTrace && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-[12px] font-mono uppercase tracking-[0.1em] text-[#5C6370]">
+            <span className="text-[12px] text-[var(--muted)]">
               {active ? "AWAITING LIVE SAMPLES" : "SERVER SLEEPING"}
             </span>
           </div>

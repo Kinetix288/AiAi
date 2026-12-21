@@ -7,7 +7,7 @@ type Report = {
   path: string | null;
 };
 
-const colors = { pass: "#30D158", warn: "#FFB020", fail: "#FF6B63" };
+const colors = { pass: "var(--good)", warn: "var(--warn)", fail: "var(--danger)" };
 
 export function Diagnostics({ error }: { error: (msg: string) => void }) {
   const [report, setReport] = useState<Report>();
@@ -26,7 +26,6 @@ export function Diagnostics({ error }: { error: (msg: string) => void }) {
   }
   return <section className="tools bay shrink-0">
     <div className="row">
-      <h2 className="mr-auto">Diagnostics</h2>
       <button disabled={busy} onClick={() => check(false)}>{busy ? "Checking…" : "Run Health Check"}</button>
       <button disabled={busy} onClick={() => check(true)}>Export Diagnostics Report</button>
       {report && <button disabled={busy} onClick={() => navigator.clipboard.writeText(report.text)

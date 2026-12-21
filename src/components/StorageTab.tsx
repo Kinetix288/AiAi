@@ -141,122 +141,24 @@ export function StorageTab({
       : 0;
 
   return (
-    <div className="flex flex-col gap-5">
-<section className="tools bay"><div className="row"><button disabled={pending} onClick={()=>local("inspect")}>Add Local Model</button><button disabled={pending||!!source} onClick={()=>check(models)}>Check All Updates</button>{message}</div>
+    <div className="library-view">
+<section className="tools library-tools"><div className="row"><button disabled={pending} onClick={()=>local("inspect")}>Add Local Model</button><button disabled={pending||!!source} onClick={()=>check(models)}>Check All Updates</button>{message}</div>
 {source&&<div className="row"><span className="break-all">{source}</span>{["Link in Place","Copy","Move"].map((k,n)=><button disabled={pending} key={k} onClick={()=>local(["link","copy","move"][n])}>{k}</button>)}<button onClick={()=>{setSource("");setMessage("")}}>Cancel</button></div>}</section>
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <section className="lg:col-span-7 bg-[#0B0C0E] border border-[#262930] rounded-lg p-5">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-[#9AA1AE]" />
-              DRIVE {overview?.drive_label || "E:\\"} STORAGE
-            </h2>
-            <button
-              type="button"
-              onClick={loadOverview}
-              disabled={loading}
-              className="h-[34px] px-3 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
-              />
-              Refresh
-            </button>
-          </div>
 
-          {overview ? (
-            <>
-              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5 font-mono tabular-nums">
-                <span className="text-[22px] font-bold text-[#F2F4F8]">
-                  {formatGiB(overview.free_bytes)}
-                  <span className="text-[14px] font-normal text-[#9AA1AE] ml-2">
-                    free
-                  </span>
-                </span>
-                <span className="text-[13px] text-[#9AA1AE]">
-                  {formatGiB(usedBytes)} / {formatGiB(overview.total_bytes)} used
-                </span>
-              </div>
-              <div className="h-2.5 rounded-lg bg-[#1A1C21] border border-[#262930] overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    usedPct > 90
-                      ? "bg-[#FF3B30]"
-                      : usedPct > 75
-                      ? "bg-[#FFB020]"
-                      : "bg-[#2ED573]"
-                  }`}
-                  style={{ width: `${usedPct}%` }}
-                />
-              </div>
-            </>
-          ) : (
-            <div className="text-[14px] text-[#5C6370]">
-              Scanning disk usage...
-            </div>
-          )}
-        </section>
-
-        <section className="lg:col-span-5 bg-[#0B0C0E] border border-[#262930] rounded-lg p-5 flex flex-col justify-between gap-3">
-          <div>
-            <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE] flex items-center gap-2">
-              <Database className="w-4 h-4 text-[#9AA1AE]" />
-              KV PROMPT CACHE (SLOTS)
-            </h2>
-            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2 font-mono tabular-nums">
-              <span className="text-[22px] font-bold text-[#F2F4F8]">
-                {overview ? formatMiB(overview.kv_cache_bytes) : "—"}
-              </span>
-              <span className="text-[13px] text-[#9AA1AE]">
-                {overview
-                  ? `${overview.kv_cache_files} file${
-                      overview.kv_cache_files === 1 ? "" : "s"
-                    }`
-                  : "—"}
-              </span>
-            </div>
-            {overview && overview.updates_cache_bytes > 0 && (
-              <div className="text-[12px] font-mono text-[#5C6370] mt-1">
-                Update archive cache: {formatMiB(overview.updates_cache_bytes)}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={handleClearKvCache}
-              disabled={busyId !== null || !overview}
-              className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-[#9AA1AE]" />
-              {busyId === "kv" ? "Clearing..." : "Clear KV Cache"}
-            </button>
-            {cacheNote && (
-              <span className="text-[12px] font-mono text-[#2ED573]">
-                {cacheNote}
-              </span>
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* Installed Models Rack */}
-      <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6">
+      <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg p-6">
         <div className="flex items-center justify-between gap-2 mb-4">
-          <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-            INSTALLED MODELS ({models.length})
+          <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+            Installed models ({models.length})
           </h2>
-          <span className="text-[13px] text-[#9AA1AE]">
-            Click a model to activate, edit its profile, or remove it from disk
+          <span className="text-[13px] text-[var(--secondary)]">
+            Select a model to make it active
           </span>
         </div>
 
         <div className="flex flex-col gap-3">
           {models.length === 0 ? (
-            <div className="bg-[#0B0C0E] border border-[#262930] rounded-lg p-6 text-[14px] text-[#5C6370]">
-              No models detected in E:\AIAI\models. Open the Import tab to
-              download a model from Hugging Face.
+            <div className="bg-[var(--well)] border border-[var(--line)] rounded-lg p-6 text-[13px] text-[var(--muted)]">
+              No models yet. Add a local GGUF or use Import to download one.
             </div>
           ) : (
             models.map((m) => {
@@ -269,28 +171,28 @@ export function StorageTab({
               return (
                 <div
                   key={m.id}
-                  className={`rounded-lg border p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                  className={`model-row rounded-lg border p-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
                     isActive
-                      ? "bg-[#0B0C0E] border-[var(--accent)]"
-                      : "bg-[#121316] border-[#262930] hover:border-[#343842]"
+                      ? "bg-[var(--accent-soft)] border-[var(--accent)]/25"
+                      : "bg-[var(--canvas)] border-[var(--line)] hover:border-[var(--edge)]"
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2.5">
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          isActive ? "bg-[var(--accent)]" : "bg-[#343842]"
+                          isActive ? "bg-[var(--accent)]" : "bg-[var(--edge)]"
                         }`}
                       />
-                      <span className="text-[15px] font-semibold text-[#F2F4F8] truncate">
+                      <span className="text-[15px] font-semibold text-[var(--ink)] truncate">
                         {m.display_name}
                       </span>
                       {isActive && (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
                           ACTIVE
                         </span>
                       )}
-                      <span className="text-[14px] font-mono font-semibold text-[#F2F4F8] tabular-nums ml-auto">
+                      <span className="text-[13px] font-semibold text-[var(--ink)] tabular-nums ml-auto">
                         {sizeBytes > 0 ? formatGiB(sizeBytes) : "Missing"}
                       </span>
                     </div>
@@ -299,19 +201,19 @@ export function StorageTab({
 {m.note&&<span>{m.note}</span>}
 {!m.hf_repo?<>Local Only <button onClick={()=>onEditModel(m.id)}>Link HF Repo</button></>:<>
 {results[m.id]&&(results[m.id].count?<><span>Update Available · {results[m.id].count} shards · {formatGiB(results[m.id].bytes)}</span><button disabled={pending} onClick={()=>check([m],true)}>Update Now</button></>:<span>Up to Date</span>)}<button disabled={pending} onClick={()=>check([m])}>Check</button></>}</div>
-                    <div className="mt-1.5 pl-5 flex flex-wrap items-center gap-3 text-[13px] font-mono text-[#9AA1AE]">
+                    <div className="mt-1.5 pl-5 flex flex-wrap items-center gap-3 text-[13px] text-[var(--secondary)]">
                       <span>
                         {m.expected_shards > 1
                           ? `${m.shard_count}/${m.expected_shards} shards`
                           : "Single GGUF"}
                       </span>
-                      <span className="text-[#5C6370]">·</span>
+                      <span className="text-[var(--muted)]">·</span>
                       <span>
                         Presets: {m.presets.join(", ")}
                       </span>
                     </div>
 
-                    <div className="mt-1 pl-5 text-[12px] font-mono text-[#5C6370] truncate">
+                    <div className="mt-1 pl-5 text-[12px] text-[var(--muted)] truncate">
                       {storageItem?.target_path || m.model_path}
                     </div>
                   </div>
@@ -323,7 +225,7 @@ export function StorageTab({
                         type="button"
                         onClick={() => onSelectModel(m.id)}
                         disabled={busy || busyId !== null}
-                        className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#343842] hover:border-[var(--accent)] text-[13px] font-semibold text-[#F2F4F8] cursor-pointer disabled:opacity-50"
+                        className="h-[38px] px-4 rounded-lg bg-[var(--panel)] border border-[var(--edge)] hover:border-[var(--accent)] text-[13px] font-semibold text-[var(--ink)] cursor-pointer disabled:opacity-50"
                       >
                         Select
                       </button>
@@ -333,29 +235,29 @@ export function StorageTab({
                       type="button"
                       onClick={() => onEditModel(m.id)}
                       disabled={busy || busyId !== null}
-                      className="h-[38px] px-4 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="h-[38px] px-4 rounded-lg bg-[var(--panel)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
-                      <Pencil className="w-3.5 h-3.5 text-[#9AA1AE]" />
+                      <Pencil className="w-3.5 h-3.5 text-[var(--secondary)]" />
                       Edit Profile
                     </button>
 
                     {confirmDeleteId === m.id ? (
                       <div className="flex items-center gap-1.5 pl-1">
-                        <span className="text-[13px] text-[#FF6B63] font-medium">
+                        <span className="text-[13px] text-[var(--danger)] font-medium">
                           {isActive ? "Stop & delete?" : "Delete?"}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleDeleteModel(m.id)}
                           disabled={busyId !== null}
-                          className="h-[38px] px-3.5 rounded-lg bg-[#FF3B30] hover:bg-[#FF5247] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-50"
+                          className="h-[38px] px-3.5 rounded-lg bg-[var(--danger)] hover:bg-[var(--danger)] text-white text-[13px] font-semibold cursor-pointer disabled:opacity-50"
                         >
                           {busyId === m.id ? "Deleting..." : "Confirm"}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className="h-[38px] px-3 rounded-lg bg-[#1A1C21] border border-[#262930] text-[13px] text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
+                          className="h-[38px] px-3 rounded-lg bg-[var(--panel)] border border-[var(--line)] text-[13px] text-[var(--secondary)] hover:text-[var(--ink)] cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -365,7 +267,7 @@ export function StorageTab({
                         type="button"
                         onClick={() => setConfirmDeleteId(m.id)}
                         disabled={busy || busyId !== null}
-                        className="h-[38px] px-3.5 rounded-lg bg-[#FF3B30]/12 border border-[#FF3B30]/40 hover:bg-[#FF3B30]/22 text-[13px] font-medium text-[#FF6B63] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className="h-[38px] px-3.5 rounded-lg bg-[var(--danger)]/12 border border-[var(--danger)]/40 hover:bg-[var(--danger)]/22 text-[13px] font-medium text-[var(--danger)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Delete
@@ -378,6 +280,104 @@ export function StorageTab({
           )}
         </div>
       </section>
+      <details className="disclosure"><summary>Storage &amp; cache</summary>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <section className="lg:col-span-7 bg-[var(--well)] border border-[var(--line)] rounded-lg p-5">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-[12px] font-bold text-[var(--secondary)] flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-[var(--secondary)]" />
+              Storage {overview?.drive_label}
+            </h2>
+            <button
+              type="button"
+              onClick={loadOverview}
+              disabled={loading}
+              className="h-[34px] px-3 rounded-lg bg-[var(--panel)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`}
+              />
+              Refresh
+            </button>
+          </div>
+
+          {overview ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5 font-mono tabular-nums">
+                <span className="text-[22px] font-bold text-[var(--ink)]">
+                  {formatGiB(overview.free_bytes)}
+                  <span className="text-[13px] font-normal text-[var(--secondary)] ml-2">
+                    free
+                  </span>
+                </span>
+                <span className="text-[13px] text-[var(--secondary)]">
+                  {formatGiB(usedBytes)} / {formatGiB(overview.total_bytes)} used
+                </span>
+              </div>
+              <div className="h-2.5 rounded-lg bg-[var(--panel)] border border-[var(--line)] overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    usedPct > 90
+                      ? "bg-[var(--danger)]"
+                      : usedPct > 75
+                      ? "bg-[var(--warn)]"
+                      : "bg-[var(--good)]"
+                  }`}
+                  style={{ width: `${usedPct}%` }}
+                />
+              </div>
+            </>
+          ) : (
+            <div className="text-[13px] text-[var(--muted)]">
+              {loading ? "Scanning disk usage…" : "Storage information unavailable"}
+            </div>
+          )}
+        </section>
+
+        <section className="lg:col-span-5 bg-[var(--well)] border border-[var(--line)] rounded-lg p-5 flex flex-col justify-between gap-3">
+          <div>
+            <h2 className="text-[12px] font-bold text-[var(--secondary)] flex items-center gap-2">
+              <Database className="w-4 h-4 text-[var(--secondary)]" />
+              Prompt cache
+            </h2>
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2 font-mono tabular-nums">
+              <span className="text-[22px] font-bold text-[var(--ink)]">
+                {overview ? formatMiB(overview.kv_cache_bytes) : "—"}
+              </span>
+              <span className="text-[13px] text-[var(--secondary)]">
+                {overview
+                  ? `${overview.kv_cache_files} file${
+                      overview.kv_cache_files === 1 ? "" : "s"
+                    }`
+                  : "—"}
+              </span>
+            </div>
+            {overview && overview.updates_cache_bytes > 0 && (
+              <div className="text-[12px] text-[var(--muted)] mt-1">
+                Update archive cache: {formatMiB(overview.updates_cache_bytes)}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleClearKvCache}
+              disabled={busyId !== null || !overview}
+              className="h-[38px] px-4 rounded-lg bg-[var(--panel)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-[var(--secondary)]" />
+              {busyId === "kv" ? "Clearing..." : "Clear KV Cache"}
+            </button>
+            {cacheNote && (
+              <span className="text-[12px] text-[var(--good)]">
+                {cacheNote}
+              </span>
+            )}
+          </div>
+        </section>
+      </div>
+      </details>
     </div>
   );
 }
