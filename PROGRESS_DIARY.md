@@ -2,9 +2,9 @@
 
 ## Current State & Resume Pointer
 
-### Experiment location change
+### Experiment move verified on 2026-12-21
 
-The user chose `E:\AiAI launcher`. At handoff the sandbox could not write there. Check which folder contains the launcher before continuing. Until the user runs `& 'E:\workspace\release020\repo\scripts\Move-AiAiExperiment.ps1'` from PowerShell with AiAi closed, the active experiment path is `E:\workspace\release020\Search Preview\aiai-launcher.exe`. The migration moves the runtime and data, updates local TOML paths, preserves external model links and verifies the executable. The paired build follows the move automatically and refuses duplicate launchers. Run `npm.cmd run check:pair` after the move.
+The user moved the experiment installation to `E:\AiAI launcher`. The paired check passed and both launcher hashes match. The previous Search Preview folder has no launcher. The runtime, logs, cache and search configuration are present. No old path remains in config.toml. Both external Qwen shards exist. The new local models directory is configured but does not yet exist. Preserve the external model link and leave `E:\AIAI` untouched. Future paired builds need write access to the new experiment directory. If access is restricted, report the pending update without recreating the old folder.
 
 ### Standing instructions for both copies
 
