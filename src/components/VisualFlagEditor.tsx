@@ -40,5 +40,5 @@ export function Preview(props:{profile?:ModelProfileConfig,preset?:string,fallba
  const t=setTimeout(()=>invoke<string[]>("preview_command",{...props}).then(v=>{if(active)set(v.map(arg=>/\s/.test(arg)?'"'+arg+'"':arg).join(" "))}).catch(()=>set("")),100)
  return ()=>{active=false;clearTimeout(t)}
  },[props.profile,props.preset,props.fallback])
- return <div className="tools row"><textarea aria-label="Command Preview" className="font-mono flex-1 text-xs" readOnly value={cmd}/><button disabled={!cmd} onClick={()=>navigator.clipboard.writeText(cmd)}>Copy Command</button></div>
+ return <div className="tools row"><textarea aria-label="Command Preview" className="flex-1 text-xs" readOnly value={cmd}/><button disabled={!cmd} onClick={()=>navigator.clipboard.writeText(cmd)}>Copy Command</button></div>
 }

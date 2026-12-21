@@ -29,7 +29,10 @@ export function CommandPalette({snap,tabs,jump,error}:{snap:ServerSnapshot,tabs:
  Object.entries({"Start server":"wake_or_load","Sleep server":"unload_server","Restart server":"restart_server","Open chat":"open_web_ui","Run speed test":"run_speed_test","Toggle LAN":"toggle_lan_mode","Check updates":"check_updates_now"}).forEach(([k,v])=>actions[k]=()=>invoke(v))
  for(const m of snap.models)actions["Model · "+m.display_name+" / "+m.id]=()=>invoke("switch_model",{modelId:m.id})
  for(const presetName of snap.models.find(m=>m.id===snap.active_model_id)?.presets??[]) actions["Preset · "+presetName]=()=>invoke("switch_preset",{presetName})
- for(const id of tabs)actions["Go to "+id]=()=>jump(id)
+ for(const id of tabs){
+   const title=id==="console"?"Dashboard":id==="config"?"Preferences":id[0].toUpperCase()+id.slice(1)
+   actions["Go to "+title]=()=>jump(id)
+ }
  const items=Object.keys(actions).filter(k=>k.toLowerCase().includes(query.toLowerCase()))
  async function run(k:string){if(!k)return;show(false);try{await actions[k]()}catch(e){error(String(e))}}
  return <div className="fixed inset-0 z-[100] bg-black/70 grid place-items-center" onMouseDown={()=>show(false)}>

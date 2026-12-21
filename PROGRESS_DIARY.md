@@ -1,5 +1,14 @@
 # AIAI Launcher
 
+## Current State & Resume Pointer
+
+- **Branch** — `feat/ui-modern-overhaul` in `E:\workspace\release020\repo`, based on published v0.2.0 and main at `6761e91`. Local review only. No merge, installer rebuild or deployment.
+- **Release** — GitHub marked v0.2.0 Latest on 2026-12-21. CI 50693435325 and release 50694714740 passed (82 Rust tests). The published asset digest matches the fixed build, 2,873,451 bytes, SHA-256 `9CD6247A360F2855AC87F37E5E0F6D696BD7367A05335FA83364FB8A110DC593`. This replaces the earlier local candidate. GitHub uses AIAI.Launcher in the asset name while the notes and checksum file use a space.
+- **UI decisions** — Replace the horizontal control strips and repeated chat action with a sidebar, a single title-bar chat action, one launch/stop action and a preset selector. Keep estimated fit visible. Show measured GPU data only when available. Put benchmarks, diagnostics, command previews and storage maintenance behind disclosures. Group downloads and appearance. Theme tokens use matte surfaces, one softened user accent, semantic warning colors and reduced motion.
+- **Scope** — UI only. Backend, types, GGUF estimation, migration and update commands unchanged. Checked the same 53 distinct literal Tauri command names. No changes inside the live install. Live executable SHA-256 remained `9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1`.
+- **Verification** — TypeScript and Vite passed without warnings. Headless Edge with mocked Tauri data passed 45 view/size/scale checks (five tabs, 1340x860, 1040x700 and 820x700, each at 100%, 110% and 125%). Zero measured horizontal overflow and no main viewport bottom mismatch. Exercised long names, running and sleeping states, update notice, expanded panels, shortcuts, command palette, model profile and preset duplication. Scratch harness and results in `E:\workspace\release020\check.cjs` and `matrix.txt`.
+- **Next** — Review the branch and rerun `cargo test --manifest-path src-tauri\Cargo.toml` on Windows with junction creation allowed. Local run 81 passed, 1 failed, 0 ignored, 0 warnings. Sandbox denied mklink /J at paths.rs:303 before assertions. No tests bypassed. Native WebView2 sizing still needs a check in an isolated app root. Wait for review before merging or packaging.
+
 ## v0.2.0 verification — 2026-12-21
 
 Recovered 8cedd9a and b82b51c from E:\workspace\release020\repo. Phase E passed locally. Phase F documentation covers installation, migration, GGUF estimates, updates and draft releases. Keep the v0.2.0 tag on hold. No live deployment.

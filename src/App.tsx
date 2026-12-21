@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  LayoutDashboard, Layers, Settings2, ScrollText, Activity,
   AlertTriangle,
   ArrowRight,
   Bug,
@@ -19,7 +20,6 @@ import {
   FileCode2,
   FolderOpen,
   Gauge,
-  Moon,
   Play,
   Plus,
   RefreshCw,
@@ -50,12 +50,13 @@ import type {
 
 type TabId = "console" | "models" | "import" | "logs" | "config";
 
+const navIcons = { console: LayoutDashboard, models: Layers, import: Download, logs: ScrollText, config: Settings2 };
 const TABS: { id: TabId; label: string }[] = [
-  { id: "console", label: "CONSOLE" },
-  { id: "models", label: "MODELS" },
-  { id: "import", label: "IMPORT" },
-  { id: "logs", label: "LOGS" },
-  { id: "config", label: "CONFIG" },
+  { id: "console", label: "Dashboard" },
+  { id: "models", label: "Models" },
+  { id: "import", label: "Import" },
+  { id: "logs", label: "Logs" },
+  { id: "config", label: "Preferences" },
 ];
 
 const STARTUP_MODES: { value: StartupMode; label: string }[] = [
@@ -442,8 +443,8 @@ export default function App() {
 
   if (!snap) {
     return (
-      <div className="h-screen bg-[#121316] text-[#9AA1AE] flex items-center justify-center font-mono text-[14px]">
-        INITIALIZING AIAI INSTRUMENT...
+      <div className="h-screen bg-[var(--canvas)] text-[var(--secondary)] flex items-center justify-center text-[13px]">
+        {errorBanner || "Opening dashboard…"}
       </div>
     );
   }
@@ -464,9 +465,7 @@ export default function App() {
       : null;
 
   return (
-    /* Guard 2: Locked h-screen shell with pinned TitleBar + tab bar */
-    <div className="dashboard h-full flex flex-col overflow-hidden bg-[#121316] text-[#F2F4F8]">
-      {/* Pinned 42px Frameless TitleBar */}
+    <div className="dashboard">
       <TitleBar
         status={snap.status}
         host={snap.host}
@@ -476,16 +475,15 @@ export default function App() {
         onOpenWebUi={() => runAction("open", () => invoke("open_web_ui"))}
       />
 
-      {/* Pinned Rackmount Navigation Bar */}
-      <nav className="h-[48px] bg-[#121316] border-b border-[#262930] px-6 flex items-center justify-between gap-4 shrink-0 select-none">
-        <div className="flex items-center h-full gap-1">
+      <nav aria-label="Workspace">
+        <div className="nav-list">
           {TABS.map((tab, index) => {
-            const isActive = activeTab === tab.id;
+            const Icon = navIcons[tab.id];
             return (
               <button
                 key={tab.id}
                 title={"Ctrl+" + (index + 1)}
-                aria-current={isActive ? "page" : undefined}
+                aria-current={activeTab === tab.id ? "page" : undefined}
                 type="button"
                 onClick={() => {
                   if (tab.id === "models") {
@@ -493,13 +491,9 @@ export default function App() {
                   }
                   setActiveTab(tab.id);
                 }}
-                className={`h-full px-4 text-[14px] font-semibold tracking-[0.08em] uppercase border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 ${
-                  isActive
-                    ? "border-[var(--accent)] text-[#F2F4F8]"
-                    : "border-transparent text-[#9AA1AE] hover:text-[#F2F4F8]"
-                }`}
+                className="nav-item"
               >
-                {tab.label}
+                <Icon size={17} /> <span>{tab.label}</span>
                 {tab.id === "import" && snap.hf_importing && (
                   <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
                 )}
@@ -508,23 +502,22 @@ export default function App() {
           })}
         </div>
 
-        {snap.last_status_note && (
-          <div className="flex items-center gap-2 text-[13px] font-mono text-[#9AA1AE] truncate max-w-[440px]">
-            <span className="w-1.5 h-1.5 bg-[var(--accent)] shrink-0" />
-            <span className="truncate">{snap.last_status_note}</span>
-          </div>
-        )}
+        <div className="nav-hint"><kbd>Ctrl K</kbd> Commands</div>
       </nav>
 
-      <main className="flex-1 min-h-0 p-6 flex flex-col gap-5 overflow-y-auto">
+      <main className="workspace">
+        <div className="page-title">
+          <h1>{TABS.find(t => t.id === activeTab)?.label}</h1>
+          {snap.last_status_note && <span role="status">{snap.last_status_note}</span>}
+        </div>
         {/* Conditional IPC Error Banner */}
         {errorBanner && (
-          <div className="border-l-4 border-l-[#FF3B30] bg-[#1A1C21] border border-[#262930] rounded-lg px-4 py-3 text-[14px] text-[#F2F4F8] flex items-center justify-between gap-4 shrink-0">
+          <div role="alert" className="border-l-4 border-l-[var(--danger)] bg-[var(--panel)] border border-[var(--line)] rounded-lg px-4 py-3 text-[13px] text-[var(--ink)] flex items-center justify-between gap-4 shrink-0">
             <span className="break-words">{errorBanner}</span>
             <button
               type="button"
               onClick={() => setErrorBanner(null)}
-              className="h-[34px] px-3 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer shrink-0"
+              className="h-[34px] px-3 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--secondary)] hover:text-[var(--ink)] cursor-pointer shrink-0"
             >
               Dismiss
             </button>
@@ -535,14 +528,14 @@ export default function App() {
         {!snap.defender_check_dismissed &&
           defenderInfo &&
           defenderInfo.excluded !== true && (
-            <div className="border-l-4 border-l-[#FFB020] bg-[#1A1C21] border border-[#262930] rounded-lg p-4 flex flex-wrap items-center justify-between gap-4 shrink-0">
+            <div className="border-l-4 border-l-[var(--warn)] bg-[var(--panel)] border border-[var(--line)] rounded-lg p-4 flex flex-wrap items-center justify-between gap-4 shrink-0">
               <div className="flex items-start gap-3 min-w-0 flex-1">
-                <Shield className="w-5 h-5 text-[#FFB020] shrink-0 mt-0.5" />
+                <Shield className="w-5 h-5 text-[var(--warn)] shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-[14px] font-semibold text-[#F2F4F8]">
+                  <div className="text-[13px] font-semibold text-[var(--ink)]">
                     Windows Defender Exclusion Recommended
                   </div>
-                  <div className="text-[13px] text-[#9AA1AE] mt-0.5">
+                  <div className="text-[13px] text-[var(--secondary)] mt-0.5">
                     {defenderInfo.message}
                   </div>
                 </div>
@@ -551,7 +544,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleCopyDefenderCmd}
-                  className="h-[38px] px-4 rounded-lg bg-[#FFB020] hover:bg-[#FFC047] text-[#0B0C0E] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  className="h-[38px] px-4 rounded-lg bg-[var(--warn)] hover:bg-[var(--warn)] text-[var(--well)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
                   {copiedDefender ? (
                     <>
@@ -574,7 +567,7 @@ export default function App() {
                   }
                   title="Dismiss permanently"
                   aria-label="Dismiss Defender tip"
-                  className="w-[38px] h-[38px] rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[#9AA1AE] hover:text-[#F2F4F8] inline-flex items-center justify-center cursor-pointer"
+                  className="w-[38px] h-[38px] rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[var(--secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -584,15 +577,15 @@ export default function App() {
 
         {/* Conditional Crash Fault Banner */}
         {snap.status === "error" && snap.crash_info && (
-          <section className="border-l-4 border-l-[#FF3B30] bg-[#1A1C21] border border-[#262930] rounded-lg p-5 shrink-0">
+          <section className="border-l-4 border-l-[var(--danger)] bg-[var(--panel)] border border-[var(--line)] rounded-lg p-5 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
               <div className="flex flex-wrap items-center gap-3">
-                <AlertTriangle className="w-5 h-5 text-[#FF3B30] shrink-0" />
-                <span className="text-[15px] font-semibold text-[#F2F4F8]">
+                <AlertTriangle className="w-5 h-5 text-[var(--danger)] shrink-0" />
+                <span className="text-[15px] font-semibold text-[var(--ink)]">
                   {snap.crash_info.message}
                 </span>
                 {snap.crash_info.exit_code !== null && (
-                  <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[#FF3B30]/15 text-[#FF6B63] border border-[#FF3B30]/40 tabular-nums">
+                  <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--danger)]/15 text-[var(--danger)] border border-[var(--danger)]/40 tabular-nums">
                     EXIT {snap.crash_info.exit_code}
                   </span>
                 )}
@@ -603,7 +596,7 @@ export default function App() {
                   runAction("recover", () => invoke(snap.crash_info?.port_conflict ? "switch_free_port" : "restart_with_fallback"))
                 }
                 disabled={busyAction !== null}
-                className="h-[40px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="h-[40px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--well)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <ShieldAlert className="w-4 h-4" />
                 {snap.crash_info.port_conflict ? "Switch to Next Free Port" : "Restart with Safe Fallback"}
@@ -611,31 +604,32 @@ export default function App() {
             </div>
 
             {snap.crash_info.stderr_tail.length > 0 && (
-              <pre className="rounded-lg bg-[#0B0C0E] border border-[#262930] p-4 text-[13px] leading-[1.55] font-mono text-[#FF6B63] overflow-x-auto max-h-48 select-text">
+              <pre className="rounded-lg bg-[var(--well)] border border-[var(--line)] p-4 text-[13px] leading-[1.55] text-[var(--danger)] overflow-x-auto max-h-48 select-text">
                 {snap.crash_info.stderr_tail.join("\n")}
               </pre>
             )}
           </section>
         )}
 
-<CommandPalette snap={snap} tabs={TABS.map(t=>t.id)} jump={id=>setActiveTab(id as TabId)} error={handleError}/>
-{(activeTab === "logs" || activeTab === "config") && <Diagnostics error={handleError} />}
-<Preferences visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
+        {(activeTab === "logs" || activeTab === "config") && (
+          <details className="disclosure diagnostics">
+            <summary>Diagnostics</summary>
+            <Diagnostics error={handleError} />
+          </details>
+        )}
+        <Preferences visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
         {/* Active Tab View */}
         {activeTab === "console" && (
-          <div className="flex flex-col gap-5">
-<div className="tools row"><button onClick={()=>copyApi(snap.port).catch(e=>handleError(String(e)))}>Copy Local API URL</button><code>http://127.0.0.1:{snap.port}/v1</code>{snap.lan_mode&&snap.lan_api_key&&"LAN bearer key required"}<kbd className="ml-auto">Ctrl + K · Commands</kbd></div>
-            <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                    ACTIVE MODEL
-                  </div>
-                  <div className="flex flex-wrap items-baseline gap-3 mt-1">
-                    <h1 className="text-[20px] font-semibold text-[#F2F4F8] truncate">
-                      {snap.active_model_name}
-                    </h1>
-                    <span className="text-[13px] font-mono text-[#9AA1AE]">
+          <div className="launch-view">
+            <section className="launch-panel">
+              <div className="launch-row">
+                <div className="model-name">
+                  <div className="eyebrow"><Layers size={15}/> {activeModel ? "Active model" : "Model"}</div>
+                  <div className="model-heading">
+                    <h2>
+                      {snap.active_model_name || "Choose a model"}
+                    </h2>
+                    <span className="text-[13px] text-[var(--secondary)]">
                       {activeModel
                         ? `${
                             activeModel.expected_shards > 1
@@ -644,19 +638,16 @@ export default function App() {
                           } · ${formatGiB(activeModel.total_bytes)}`
                         : snap.active_model_id}
                     </span>
-                    <span className="text-[13px] font-mono text-[#9AA1AE] bg-[#0B0C0E] border border-[#262930] px-2 py-0.5 rounded-lg">
-                      {snap.host}:{snap.port}
-                    </span>
+
                     {snap.lan_mode && (
-                      <span className="text-[12px] font-mono font-semibold text-[var(--accent)] border border-[var(--accent)]/50 bg-[var(--accent)]/10 px-2 py-0.5 rounded-lg">
+                      <span className="text-[12px] font-semibold text-[var(--accent)] border border-[var(--accent)]/50 bg-[var(--accent)]/10 px-2 py-0.5 rounded-lg">
                         LAN
                       </span>
                     )}
                   </div>
                 </div>
 
-                {/* Primary Hardware Trigger Buttons */}
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <div className="launch-actions">
                   {snap.status === "loading" ? (
                     <button
                       type="button"
@@ -664,61 +655,34 @@ export default function App() {
                         runAction("cancel", () => invoke("cancel_load"))
                       }
                       disabled={busyAction !== null}
-                      className="h-[42px] px-5 rounded-lg bg-[#FF3B30] hover:bg-[#FF5247] text-white text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
+                      className="action primary"
                     >
                       <Square className="w-4 h-4" />
                       Cancel Load
                     </button>
                   ) : snap.status === "ready" || snap.status === "generating" ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction("open", () => invoke("open_web_ui"))
-                        }
-                        disabled={busyAction !== null || snap.rocm_updating}
-                        className="h-[42px] px-5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                        Open Chat
-                      </button>
                       <button
                         type="button"
                         onClick={() =>
                           runAction("unload", () => invoke("unload_server"))
                         }
                         disabled={busyAction !== null || snap.rocm_updating}
-                        className="h-[42px] px-4 rounded-lg bg-[#121316] border border-[#343842] hover:border-[#5C6370] text-[#F2F4F8] text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
+                        className="action primary"
                       >
-                        <Moon className="w-4 h-4 text-[#9AA1AE]" />
-                        Sleep
+                        <Square size={15} /> Stop server
                       </button>
-                    </>
                   ) : (
-                    <>
                       <button
                         type="button"
                         onClick={() =>
                           runAction("wake", () => invoke("wake_or_load"))
                         }
                         disabled={busyAction !== null || snap.rocm_updating}
-                        className="h-[42px] px-6 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
+                        className="action primary"
                       >
                         <Play className="w-4 h-4" />
-                        Start Server
+                        Launch
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          runAction("open", () => invoke("open_web_ui"))
-                        }
-                        disabled={busyAction !== null || snap.rocm_updating}
-                        className="h-[42px] px-4 rounded-lg bg-[#121316] border border-[#343842] hover:border-[#5C6370] text-[#F2F4F8] text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
-                      >
-                        <ExternalLink className="w-4 h-4 text-[#9AA1AE]" />
-                        Open Chat
-                      </button>
-                    </>
                   )}
 
                   <button
@@ -727,21 +691,20 @@ export default function App() {
                       runAction("restart", () => invoke("restart_server"))
                     }
                     disabled={busyAction !== null || snap.rocm_updating}
-                    className="h-[42px] px-4 rounded-lg bg-[#121316] border border-[#343842] hover:border-[#5C6370] text-[#F2F4F8] text-[14px] font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
+                    title="Restart server (Ctrl+R)"
+                    aria-label="Restart server"
+                    className="action"
                   >
-                    <RotateCcw className="w-4 h-4 text-[#9AA1AE]" />
-                    Restart
+                    <RotateCcw className="w-4 h-4 text-[var(--secondary)]" />
+
                   </button>
                 </div>
               </div>
 
-              {/* Preset Segmented Rocker Switch Row */}
-              <div className="mt-4 pt-4 border-t border-[#262930] flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                    PRESET
-                  </span>
-                  <div className="inline-flex flex-wrap bg-[#0B0C0E] p-1 border border-[#262930] rounded-lg">
+              <div className="preset-row">
+                <div className="preset-options" role="group" aria-label="Preset">
+                  <span className="eyebrow">Preset</span>
+                  <div className="segments">
                     {activePresets.map((preset) => {
                       const isSelected = preset === snap.active_preset;
                       return (
@@ -756,11 +719,7 @@ export default function App() {
                             }
                           }}
                           disabled={busyAction !== null || snap.rocm_updating}
-                          className={`h-[38px] px-4 rounded-lg text-[14px] font-semibold uppercase tracking-[0.04em] cursor-pointer transition-colors disabled:opacity-50 ${
-                            isSelected
-                              ? "bg-[var(--accent)] text-[#0B0C0E]"
-                              : "text-[#9AA1AE] hover:text-[#F2F4F8]"
-                          }`}
+                        aria-pressed={isSelected}
                         >
                           {formatPresetLabel(preset)}
                         </button>
@@ -775,29 +734,25 @@ export default function App() {
                     setStorageRefreshSignal((n) => n + 1);
                     setActiveTab("models");
                   }}
-                  className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#9AA1AE] hover:text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="link-action"
                 >
-                  Switch or Manage Models
+                  Change model
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </section>
 
-            {/* Non-intrusive Launcher Self-Update Banner (dismissable per version) */}
+
             {snap.updates?.launcher?.update_available &&
               snap.updates.launcher.latest_version &&
               dismissedUpdateVer !== snap.updates.launcher.latest_version && (
-                <div className="rounded-lg bg-[#0A84FF]/10 border border-[#0A84FF]/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12.5px]">
-                  <div className="flex flex-wrap items-center gap-2 text-[#D1D5DB]">
-                    <span className="px-2 py-0.5 rounded bg-[#0A84FF]/20 text-[#60A5FA] font-mono text-[11px] font-bold">
-                      UPDATE v{snap.updates.launcher.latest_version}
-                    </span>
-                    <span>
-                      AIAI Launcher v{snap.updates.launcher.latest_version} is available (running v{snap.updates.launcher.current_version}).
-                    </span>
+                <div className="update-strip" role="status">
+                  <div className="flex flex-wrap items-center gap-2 text-[var(--body)]">
+                    <strong>v{snap.updates.launcher.latest_version} available</strong>
+                    <span>Installed v{snap.updates.launcher.current_version}</span>
                     {snap.updates.launcher.asset_sha256 && (
                       <span
-                        className="font-mono text-[11px] text-[#9AA1AE]"
+                        className="text-[11px] text-[var(--secondary)]"
                         title={snap.updates.launcher.asset_sha256}
                       >
                         SHA-256: {snap.updates.launcher.asset_sha256.slice(0, 12)}…
@@ -810,9 +765,9 @@ export default function App() {
                         href={snap.updates.launcher.release_url}
                         target="_blank"
                         rel="noreferrer"
-                        className="h-[28px] px-3 rounded-md bg-[#121316] border border-[#343842] hover:border-[#60A5FA] text-[#F2F4F8] text-[12px] font-medium inline-flex items-center gap-1.5"
+                        className="h-[28px] px-3 rounded-md bg-[var(--canvas)] border border-[var(--edge)] hover:border-[var(--accent)] text-[var(--ink)] text-[12px] font-medium inline-flex items-center gap-1.5"
                       >
-                        <ExternalLink className="w-3.5 h-3.5 text-[#60A5FA]" />
+                        <ExternalLink className="w-3.5 h-3.5 text-[var(--accent)]" />
                         Release Notes
                       </a>
                     )}
@@ -826,7 +781,7 @@ export default function App() {
                           window.localStorage.setItem("aiai_dismissed_launcher_version", ver);
                         } catch {}
                       }}
-                      className="w-7 h-7 rounded-md hover:bg-[#1A1C21] text-[#9AA1AE] hover:text-[#F2F4F8] inline-flex items-center justify-center cursor-pointer"
+                      className="w-7 h-7 rounded-md hover:bg-[var(--panel)] text-[var(--secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -834,10 +789,7 @@ export default function App() {
                 </div>
               )}
 
-            {/* Bay 2: 20-Segment RX 7900 XT VRAM LED Meter */}
-            <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
-
-            {/* Pre-launch VRAM & Context-Fit Guardrail */}
+            {/* Predicted memory remains visible before launch. */}
             {vramEstimate && (
               <VramFitBar
                 compact
@@ -861,9 +813,9 @@ export default function App() {
             {vramEstimate?.status === "overflow" &&
               (snap.status === "sleeping" || snap.status === "error") &&
               !overflowDismissed && (
-                <div className="rounded-lg bg-[#FF3B30]/10 border border-[#FF3B30]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-[13px] text-[#FF9B95]">
-                    <AlertTriangle className="w-4 h-4 shrink-0 text-[#FF6B63]" />
+                <div className="rounded-lg bg-[var(--danger)]/10 border border-[var(--danger)]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-[13px] text-[var(--danger)]">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--danger)]" />
                     <span>
                       Selected preset is estimated to exceed your GPU VRAM ceiling.
                     </span>
@@ -882,7 +834,7 @@ export default function App() {
                             await invoke("start_server");
                           })
                         }
-                        className="h-[32px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+                        className="h-[32px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--well)] text-[12px] font-semibold cursor-pointer disabled:opacity-50"
                       >
                         Fit Context &amp; Launch
                       </button>
@@ -894,7 +846,7 @@ export default function App() {
                         setOverflowDismissed(true);
                         runAction("launch-anyway", () => invoke("start_server"));
                       }}
-                      className="h-[32px] px-3 rounded-md bg-[#121316] border border-[#343842] hover:border-[#5C6370] text-[#F2F4F8] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                      className="h-[32px] px-3 rounded-md bg-[var(--canvas)] border border-[var(--edge)] hover:border-[var(--muted)] text-[var(--ink)] text-[12px] font-medium cursor-pointer disabled:opacity-50"
                     >
                       Launch Anyway
                     </button>
@@ -902,64 +854,65 @@ export default function App() {
                 </div>
               )}
 
-            {/* Bay 3: Live Telemetry + Speed Test & Benchmark History */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Left: Recessed Telemetry Well */}
-              <section className="lg:col-span-5 bg-[#0B0C0E] border border-[#262930] rounded-lg p-5 flex flex-col gap-5">
-                <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                  LIVE TELEMETRY
+            <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
+            <details className="disclosure">
+              <summary><Activity size={17}/> Performance &amp; benchmarks</summary>
+              <div className="performance">
+              <section className="lg:col-span-5 bg-[var(--well)] border border-[var(--line)] rounded-lg p-5 flex flex-col gap-5">
+                <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+                  Live telemetry
                 </h2>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#5C6370]">
-                      GEN SPEED
+                    <div className="text-[12px] font-bold text-[var(--muted)]">
+                      Generation
                     </div>
-                    <div className="font-mono font-bold tabular-nums mt-1 leading-none">
-                      <span className="text-[30px] text-[#F2F4F8]">
+                    <div className="font-bold tabular-nums mt-1 leading-none">
+                      <span className="text-[30px] text-[var(--ink)]">
                         {telemetry?.predicted_tps != null
                           ? telemetry.predicted_tps.toFixed(1)
                           : "0.0"}
                       </span>
-                      <span className="text-[13px] font-normal text-[#9AA1AE] ml-1.5">
+                      <span className="text-[13px] font-normal text-[var(--secondary)] ml-1.5">
                         tok/s
                       </span>
                     </div>
                   </div>
 
                   <div>
-                    <div className="text-[12px] font-bold uppercase tracking-[0.08em] text-[#5C6370]">
-                      KV CACHE FILL
+                    <div className="text-[12px] font-bold text-[var(--muted)]">
+                      KV cache
                     </div>
-                    <div className="font-mono font-bold tabular-nums mt-1 leading-none">
-                      <span className="text-[30px] text-[#F2F4F8]">
+                    <div className="font-bold tabular-nums mt-1 leading-none">
+                      <span className="text-[30px] text-[var(--ink)]">
                         {kvPct != null ? kvPct.toFixed(1) : "0.0"}
                       </span>
-                      <span className="text-[13px] font-normal text-[#9AA1AE] ml-1">
+                      <span className="text-[13px] font-normal text-[var(--secondary)] ml-1">
                         %
                       </span>
                     </div>
-                    <div className="mt-2.5 h-2 rounded-lg bg-[#1A1C21] border border-[#262930] overflow-hidden">
+                    <div className="mt-2.5 h-2 rounded-lg bg-[var(--panel)] border border-[var(--line)] overflow-hidden">
                       <div
-                        className="h-full bg-[#2ED573] transition-all duration-300"
+                        className="h-full bg-[var(--good)] transition-all duration-300"
                         style={{ width: `${kvPct ?? 0}%` }}
                       />
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono text-[#9AA1AE] pt-3 border-t border-[#262930] tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-[var(--secondary)] pt-3 border-t border-[var(--line)] tabular-nums">
                   <span>
                     SLOTS:{" "}
-                    <strong className="text-[#F2F4F8]">
+                    <strong className="text-[var(--ink)]">
                       {telemetry
                         ? `${telemetry.active_slots}/${telemetry.total_slots}`
                         : "—"}
                     </strong>
                   </span>
                   <span>
-                    MTP ACCEPT:{" "}
-                    <strong className="text-[#F2F4F8]">
+                    MTP acceptance:{" "}
+                    <strong className="text-[var(--ink)]">
                       {telemetry?.mtp_acceptance_rate != null
                         ? `${telemetry.mtp_acceptance_rate.toFixed(1)}%`
                         : "—"}
@@ -982,13 +935,13 @@ export default function App() {
               </section>
 
               {/* Right: Speed Test & Persistent History */}
-              <section className="lg:col-span-7 bg-[#1A1C21] border border-[#262930] rounded-lg p-5 flex flex-col gap-4">
+              <section className="lg:col-span-7 bg-[var(--panel)] border border-[var(--line)] rounded-lg p-5 flex flex-col gap-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                      BENCHMARK & REGRESSION LOG
+                    <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+                      Benchmark history
                     </h2>
-                    <p className="text-[13px] text-[#9AA1AE] mt-0.5">
+                    <p className="text-[13px] text-[var(--secondary)] mt-0.5">
                       {snap.last_benchmark
                         ? `Last run: ${snap.last_benchmark.predicted_per_second.toFixed(
                             1
@@ -1009,7 +962,7 @@ export default function App() {
                       snap.benchmark_running ||
                       busyAction !== null
                     }
-                    className="h-[40px] px-4 rounded-lg bg-[#121316] border border-[#343842] hover:border-[var(--accent)] text-[14px] font-semibold text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 active:translate-y-[1px]"
+                    className="h-[40px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--edge)] hover:border-[var(--accent)] text-[13px] font-semibold text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer disabled:opacity-45 active:translate-y-[1px]"
                   >
                     <Gauge
                       className={`w-4 h-4 text-[var(--accent)] ${
@@ -1022,6 +975,14 @@ export default function App() {
 
                 <BenchmarkMatrix snap={snap} error={handleError} />
               </section>
+              </div>
+            </details>
+            <div className="endpoint">
+              <span>Local API</span>
+              <button onClick={() => copyApi(snap.port).catch(e => handleError(String(e)))} title="Copy local API URL">
+                http://127.0.0.1:{snap.port}/v1 <Copy size={14} />
+              </button>
+              {snap.lan_mode && snap.lan_api_key && <span>LAN bearer key required</span>}
             </div>
           </div>
         )}
@@ -1062,24 +1023,24 @@ export default function App() {
         )}
 
         {activeTab === "config" && (
-          <div className="flex flex-col gap-5">
+          <div className="settings-stack">
             {/* Startup & Behavior */}
-            <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6 flex flex-col gap-4">
-              <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                STARTUP & BEHAVIOR
+            <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg p-6 flex flex-col gap-4">
+              <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+                Startup & behavior
               </h2>
 
               {/* Startup Mode 3-Way Segmented Rocker Switch (NO <select>) */}
-              <div className="flex flex-wrap items-center justify-between gap-4 py-2 border-b border-[#262930]">
+              <div className="flex flex-wrap items-center justify-between gap-4 py-2 border-b border-[var(--line)]">
                 <div className="min-w-0">
-                  <div className="text-[15px] font-medium text-[#F2F4F8]">
+                  <div className="text-[15px] font-medium text-[var(--ink)]">
                     Startup Mode
                   </div>
-                  <div className="text-[13px] text-[#9AA1AE] mt-0.5">
+                  <div className="text-[13px] text-[var(--secondary)] mt-0.5">
                     What happens when you open AIAI Launcher manually.
                   </div>
                 </div>
-                <div className="inline-flex bg-[#0B0C0E] p-1 border border-[#262930] rounded-lg">
+                <div className="inline-flex bg-[var(--well)] p-1 border border-[var(--line)] rounded-lg">
                   {STARTUP_MODES.map((opt) => {
                     const isActive = snap.startup_mode === opt.value;
                     return (
@@ -1096,8 +1057,8 @@ export default function App() {
                         }}
                         className={`h-[38px] px-4 rounded-lg text-[13px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
                           isActive
-                            ? "bg-[var(--accent)] text-[#0B0C0E]"
-                            : "text-[#9AA1AE] hover:text-[#F2F4F8]"
+                            ? "bg-[var(--accent)] text-[var(--well)]"
+                            : "text-[var(--secondary)] hover:text-[var(--ink)]"
                         }`}
                       >
                         {opt.label}
@@ -1129,7 +1090,7 @@ export default function App() {
 
               <HardwareToggleRow
                 label="KV Prompt Cache Persistence"
-                description="Save and reuse prompt KV slots on disk inside E:\AIAI\cache\slots."
+                description="Save and reuse prompt KV slots on disk in the launcher’s cache folder."
                 checked={snap.kv_cache_persistence}
                 disabled={busyAction !== null || snap.rocm_updating}
                 onToggle={() =>
@@ -1142,9 +1103,9 @@ export default function App() {
             </section>
 
             {/* Network & LAN Security */}
-            <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6 flex flex-col gap-4">
-              <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                NETWORK & LAN ACCESS
+            <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg p-6 flex flex-col gap-4">
+              <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+                Network & LAN access
               </h2>
 
               <HardwareToggleRow
@@ -1159,24 +1120,24 @@ export default function App() {
               />
 
               {snap.lan_mode && (
-                <div className="bg-[#0B0C0E] border border-[#262930] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-[14px] font-mono text-[#F2F4F8] truncate select-text">
+                <div className="bg-[var(--well)] border border-[var(--line)] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[13px] text-[var(--ink)] truncate select-text">
                     {revealKey ? snap.lan_api_key : maskedKey}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => setRevealKey((v) => !v)}
-                      className="h-[38px] px-3.5 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-[38px] px-3.5 rounded-lg bg-[var(--panel)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {revealKey ? (
                         <>
-                          <EyeOff className="w-4 h-4 text-[#9AA1AE]" />
+                          <EyeOff className="w-4 h-4 text-[var(--secondary)]" />
                           Hide
                         </>
                       ) : (
                         <>
-                          <Eye className="w-4 h-4 text-[#9AA1AE]" />
+                          <Eye className="w-4 h-4 text-[var(--secondary)]" />
                           Reveal
                         </>
                       )}
@@ -1184,16 +1145,16 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleCopyKey}
-                      className="h-[38px] px-3.5 rounded-lg bg-[#1A1C21] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-[38px] px-3.5 rounded-lg bg-[var(--panel)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {copiedKey ? (
                         <>
-                          <Check className="w-4 h-4 text-[#2ED573]" />
+                          <Check className="w-4 h-4 text-[var(--good)]" />
                           Copied
                         </>
                       ) : (
                         <>
-                          <Copy className="w-4 h-4 text-[#9AA1AE]" />
+                          <Copy className="w-4 h-4 text-[var(--secondary)]" />
                           Copy Key
                         </>
                       )}
@@ -1204,17 +1165,17 @@ export default function App() {
             </section>
 
             {/* Ergonomics & GPU Conflict Watchlist */}
-            <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6 flex flex-col gap-5">
-              <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                HOTKEY, IDLE TIMEOUT & GPU WATCHLIST
+            <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg p-6 flex flex-col gap-5">
+              <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+                Shortcuts, idle timeout & GPU watchlist
               </h2>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[14px] font-medium text-[#F2F4F8]">
+                  <span className="text-[13px] font-medium text-[var(--ink)]">
                     Global Hotkey
                   </span>
-                  <span className="text-[13px] text-[#9AA1AE]">
+                  <span className="text-[13px] text-[var(--secondary)]">
                     Wakes the server and opens chat from anywhere in Windows.
                   </span>
                   <input
@@ -1225,15 +1186,15 @@ export default function App() {
                       setErgonomicsDirty(true);
                     }}
                     placeholder="Ctrl+Alt+Q"
-                    className="h-[40px] mt-1 rounded-lg bg-[#0B0C0E] border border-[#262930] px-3.5 font-mono text-[14px] text-[#F2F4F8] outline-none focus:border-[var(--accent)]"
+                    className="h-[40px] mt-1 rounded-lg bg-[var(--well)] border border-[var(--line)] px-3.5 text-[13px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[14px] font-medium text-[#F2F4F8]">
+                  <span className="text-[13px] font-medium text-[var(--ink)]">
                     Idle Auto-Unload (minutes)
                   </span>
-                  <span className="text-[13px] text-[#9AA1AE]">
+                  <span className="text-[13px] text-[var(--secondary)]">
                     Puts the model to sleep to free 20 GB VRAM (0 = disabled).
                   </span>
                   <input
@@ -1245,7 +1206,7 @@ export default function App() {
                       setIdleInput(e.target.value);
                       setErgonomicsDirty(true);
                     }}
-                    className="h-[40px] mt-1 rounded-lg bg-[#0B0C0E] border border-[#262930] px-3.5 font-mono text-[14px] text-[#F2F4F8] outline-none focus:border-[var(--accent)]"
+                    className="h-[40px] mt-1 rounded-lg bg-[var(--well)] border border-[var(--line)] px-3.5 text-[13px] text-[var(--ink)] outline-none focus:border-[var(--accent)]"
                   />
                 </label>
               </div>
@@ -1259,7 +1220,7 @@ export default function App() {
                       setIdleInput(String(snap.idle_unload_minutes));
                       setErgonomicsDirty(false);
                     }}
-                    className="h-[38px] px-4 rounded-lg bg-[#121316] border border-[#262930] text-[13px] text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
+                    className="h-[38px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] text-[13px] text-[var(--secondary)] hover:text-[var(--ink)] cursor-pointer"
                   >
                     Reset
                   </button>
@@ -1267,7 +1228,7 @@ export default function App() {
                     type="button"
                     onClick={handleSaveErgonomics}
                     disabled={busyAction !== null}
-                    className="h-[38px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="h-[38px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--well)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Save className="w-4 h-4" />
                     Save & Apply
@@ -1275,14 +1236,14 @@ export default function App() {
                 </div>
               )}
 
-              <div className="pt-4 border-t border-[#262930]">
+              <div className="pt-4 border-t border-[var(--line)]">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div>
-                    <div className="text-[15px] font-medium text-[#F2F4F8] flex items-center gap-2">
-                      <Cpu className="w-4 h-4 text-[#FFB020]" />
+                    <div className="text-[15px] font-medium text-[var(--ink)] flex items-center gap-2">
+                      <Cpu className="w-4 h-4 text-[var(--warn)]" />
                       GPU Conflict Watchlist
                     </div>
-                    <div className="text-[13px] text-[#9AA1AE]">
+                    <div className="text-[13px] text-[var(--secondary)]">
                       Automatically unloads the LLM when any listed game or GPU
                       app starts.
                     </div>
@@ -1290,7 +1251,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleOpenAppPicker}
-                    className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] cursor-pointer"
+                    className="h-[38px] px-3.5 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] cursor-pointer"
                   >
                     {showAppPicker ? "Close Picker" : "Pick from Running Apps"}
                   </button>
@@ -1301,13 +1262,13 @@ export default function App() {
                     snap.gpu_conflict_watchlist.map((proc) => (
                       <span
                         key={proc}
-                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] font-mono bg-[#0B0C0E] border border-[#FFB020]/40 text-[#FFB020]"
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-[13px] bg-[var(--well)] border border-[var(--warn)]/40 text-[var(--warn)]"
                       >
                         {proc}
                         <button
                           type="button"
                           onClick={() => handleRemoveWatchlistItem(proc)}
-                          className="text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
+                          className="text-[var(--secondary)] hover:text-[var(--ink)] cursor-pointer"
                           title={`Remove ${proc}`}
                         >
                           <X className="w-3.5 h-3.5" />
@@ -1315,7 +1276,7 @@ export default function App() {
                       </span>
                     ))
                   ) : (
-                    <span className="text-[13px] text-[#5C6370]">
+                    <span className="text-[13px] text-[var(--muted)]">
                       No watched apps configured.
                     </span>
                   )}
@@ -1332,13 +1293,13 @@ export default function App() {
                       }
                     }}
                     placeholder="Add executable name (e.g. blender.exe)"
-                    className="flex-1 h-[40px] rounded-lg bg-[#0B0C0E] border border-[#262930] px-3.5 font-mono text-[13px] text-[#F2F4F8] placeholder:text-[#5C6370] outline-none focus:border-[var(--accent)]"
+                    className="flex-1 h-[40px] rounded-lg bg-[var(--well)] border border-[var(--line)] px-3.5 text-[13px] text-[var(--ink)] placeholder:text-[var(--muted)] outline-none focus:border-[var(--accent)]"
                   />
                   <button
                     type="button"
                     onClick={() => handleAddWatchlistItem(watchlistInput)}
                     disabled={!watchlistInput.trim()}
-                    className="h-[40px] px-4 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                    className="h-[40px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
                   >
                     <Plus className="w-4 h-4" />
                     Add
@@ -1346,20 +1307,20 @@ export default function App() {
                 </div>
 
                 {showAppPicker && (
-                  <div className="mt-3 max-h-44 overflow-y-auto rounded-lg bg-[#0B0C0E] border border-[#262930] p-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  <div className="mt-3 max-h-44 overflow-y-auto rounded-lg bg-[var(--well)] border border-[var(--line)] p-1.5 grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {runningApps.length > 0 ? (
                       runningApps.map((appName) => (
                         <button
                           key={appName}
                           type="button"
                           onClick={() => handleAddWatchlistItem(appName)}
-                          className="text-left px-3 py-2 rounded-lg text-[13px] font-mono text-[#F2F4F8] hover:bg-[var(--accent)] hover:text-[#0B0C0E] cursor-pointer truncate"
+                          className="text-left px-3 py-2 rounded-lg text-[13px] text-[var(--ink)] hover:bg-[var(--accent)] hover:text-[var(--well)] cursor-pointer truncate"
                         >
                           {appName}
                         </button>
                       ))
                     ) : (
-                      <span className="px-3 py-2 text-[13px] text-[#5C6370]">
+                      <span className="px-3 py-2 text-[13px] text-[var(--muted)]">
                         No user processes detected.
                       </span>
                     )}
@@ -1369,14 +1330,14 @@ export default function App() {
             </section>
 
             {/* Runtime & Model Updates */}
-            <section className="bg-[#1A1C21] border border-[#262930] rounded-lg p-6">
+            <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg p-6">
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
-                  <h2 className="text-[12px] font-bold uppercase tracking-[0.1em] text-[#9AA1AE]">
-                    RUNTIME & MODEL UPDATES
+                  <h2 className="text-[12px] font-bold text-[var(--secondary)]">
+                Runtime & model updates
                   </h2>
                   {snap.updates?.checked_at && (
-                    <span className="text-[13px] font-mono text-[#5C6370]">
+                    <span className="text-[13px] text-[var(--muted)]">
                       Last checked at {snap.updates.checked_at}
                     </span>
                   )}
@@ -1391,10 +1352,10 @@ export default function App() {
                     snap.rocm_updating ||
                     busyAction !== null
                   }
-                  className="h-[38px] px-4 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="h-[38px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`w-4 h-4 text-[#9AA1AE] ${
+                    className={`w-4 h-4 text-[var(--secondary)] ${
                       snap.updates_checking ? "animate-spin" : ""
                     }`}
                   />
@@ -1404,36 +1365,36 @@ export default function App() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* ROCm Runtime Status */}
-                <div className="rounded-lg bg-[#0B0C0E] border border-[#262930] p-4 flex flex-col gap-3">
+                <div className="rounded-lg bg-[var(--well)] border border-[var(--line)] p-4 flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[14px] font-semibold text-[#F2F4F8]">
+                    <span className="text-[13px] font-semibold text-[var(--ink)]">
                       llamacpp-rocm (gfx110X)
                     </span>
                     {snap.updates ? (
                       snap.updates.runtime.error ? (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[#FFB020]/15 text-[#FFB020] border border-[#FFB020]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--warn)]/15 text-[var(--warn)] border border-[var(--warn)]/40">
                           ERROR
                         </span>
                       ) : snap.updates.runtime.update_available ? (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
                           UPDATE
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[#2ED573]/15 text-[#2ED573] border border-[#2ED573]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--good)]/15 text-[var(--good)] border border-[var(--good)]/40">
                           UP TO DATE
                         </span>
                       )
                     ) : (
-                      <span className="text-[12px] font-mono text-[#5C6370]">
+                      <span className="text-[12px] text-[var(--muted)]">
                         NOT CHECKED
                       </span>
                     )}
                   </div>
 
-                  <div className="text-[13px] font-mono text-[#9AA1AE]">
+                  <div className="text-[13px] text-[var(--secondary)]">
                     {snap.updates ? (
                       snap.updates.runtime.error ? (
-                        <span className="text-[#FFB020]">
+                        <span className="text-[var(--warn)]">
                           {snap.updates.runtime.error}
                         </span>
                       ) : (
@@ -1448,14 +1409,14 @@ export default function App() {
                   </div>
 
                   {snap.rocm_updating && rocmProgress && (
-                    <div className="pt-2 border-t border-[#262930]">
-                      <div className="flex items-center justify-between text-[13px] font-mono text-[#F2F4F8] mb-1.5">
+                    <div className="pt-2 border-t border-[var(--line)]">
+                      <div className="flex items-center justify-between text-[13px] text-[var(--ink)] mb-1.5">
                         <span className="truncate">{rocmProgress.message}</span>
                         {rocmProgress.percent != null && (
                           <span className="ml-2">{rocmProgress.percent}%</span>
                         )}
                       </div>
-                      <div className="h-2.5 rounded-lg bg-[#1A1C21] border border-[#262930] overflow-hidden">
+                      <div className="h-2.5 rounded-lg bg-[var(--panel)] border border-[var(--line)] overflow-hidden">
                         <div
                           className="h-full bg-[var(--accent)] transition-all duration-300"
                           style={{ width: `${rocmProgress.percent ?? 100}%` }}
@@ -1467,19 +1428,19 @@ export default function App() {
                   {!snap.rocm_updating &&
                     snap.updates?.runtime.update_available &&
                     snap.updates.runtime.asset_url && (
-                      <div className="pt-2 border-t border-[#262930]">
+                      <div className="pt-2 border-t border-[var(--line)]">
                         {!confirmRocmUpdate ? (
                           <button
                             type="button"
                             onClick={() => setConfirmRocmUpdate(true)}
-                            className="h-[38px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
+                            className="h-[38px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--well)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer"
                           >
                             <Download className="w-4 h-4" />
                             Update ROCm ({snap.updates.runtime.latest_version})
                           </button>
                         ) : (
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13px] text-[#FFB020] w-full">
+                            <span className="text-[13px] text-[var(--warn)] w-full">
                               Stops server, swaps runtime with automatic
                               rollback, and verifies ROCm0.
                             </span>
@@ -1492,14 +1453,14 @@ export default function App() {
                                   invoke("update_rocm_runtime")
                                 );
                               }}
-                              className="h-[38px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#0B0C0E] text-[13px] font-semibold cursor-pointer"
+                              className="h-[38px] px-4 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--well)] text-[13px] font-semibold cursor-pointer"
                             >
                               Confirm Update
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmRocmUpdate(false)}
-                              className="h-[38px] px-3.5 rounded-lg bg-[#1A1C21] border border-[#262930] text-[13px] text-[#9AA1AE] hover:text-[#F2F4F8] cursor-pointer"
+                              className="h-[38px] px-3.5 rounded-lg bg-[var(--panel)] border border-[var(--line)] text-[13px] text-[var(--secondary)] hover:text-[var(--ink)] cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -1510,32 +1471,32 @@ export default function App() {
                 </div>
 
                 {/* HF Model SHA-256 Status */}
-                <div className="rounded-lg bg-[#0B0C0E] border border-[#262930] p-4 flex flex-col gap-3">
+                <div className="rounded-lg bg-[var(--well)] border border-[var(--line)] p-4 flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[14px] font-semibold text-[#F2F4F8]">
+                    <span className="text-[13px] font-semibold text-[var(--ink)]">
                       Hugging Face GGUF (SHA-256)
                     </span>
                     {snap.updates?.model ? (
                       snap.updates.model.error ? (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[#FFB020]/15 text-[#FFB020] border border-[#FFB020]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--warn)]/15 text-[var(--warn)] border border-[var(--warn)]/40">
                           ERROR
                         </span>
                       ) : snap.updates.model.update_available ? (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/40">
                           UPDATE
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-mono font-semibold bg-[#2ED573]/15 text-[#2ED573] border border-[#2ED573]/40">
+                        <span className="px-2 py-0.5 rounded-lg text-[12px] font-semibold bg-[var(--good)]/15 text-[var(--good)] border border-[var(--good)]/40">
                           VERIFIED
                         </span>
                       )
                     ) : (
-                      <span className="text-[12px] font-mono text-[#5C6370]">
+                      <span className="text-[12px] text-[var(--muted)]">
                         {activeModel?.hf_repo ? "PENDING" : "NO REPO"}
                       </span>
                     )}
                   </div>
-                  <div className="text-[13px] font-mono text-[#9AA1AE] break-words">
+                  <div className="text-[13px] text-[var(--secondary)] break-words">
                     {snap.updates?.model
                       ? snap.updates.model.reason
                       : activeModel?.hf_repo ||
@@ -1546,16 +1507,16 @@ export default function App() {
             </section>
 
             {/* System & Diagnostics Shortcuts */}
-            <section className="bg-[#1A1C21] border border-[#262930] rounded-lg px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+            <section className="bg-[var(--panel)] border border-[var(--line)] rounded-lg px-6 py-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() =>
                     runAction("edit-config", () => invoke("edit_config_file"))
                   }
-                  className="h-[38px] px-4 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer"
+                  className="h-[38px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer"
                 >
-                  <FileCode2 className="w-4 h-4 text-[#9AA1AE]" />
+                  <FileCode2 className="w-4 h-4 text-[var(--secondary)]" />
                   Edit config.toml
                 </button>
                 <button
@@ -1566,9 +1527,9 @@ export default function App() {
                     )
                   }
                   disabled={busyAction !== null}
-                  className="h-[38px] px-4 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="h-[38px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  <RefreshCw className="w-4 h-4 text-[#9AA1AE]" />
+                  <RefreshCw className="w-4 h-4 text-[var(--secondary)]" />
                   Reload Config
                 </button>
                 <button
@@ -1576,36 +1537,37 @@ export default function App() {
                   onClick={() =>
                     runAction("open-logs", () => invoke("open_logs_folder"))
                   }
-                  className="h-[38px] px-4 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer"
+                  className="h-[38px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer"
                 >
-                  <FolderOpen className="w-4 h-4 text-[#9AA1AE]" />
+                  <FolderOpen className="w-4 h-4 text-[var(--secondary)]" />
                   Open Logs Folder
                 </button>
                 <button
                   type="button"
                   onClick={handleCopyDebugSummary}
-                  className="h-[38px] px-4 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-2 cursor-pointer"
+                  className="h-[38px] px-4 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-2 cursor-pointer"
                 >
                   {copiedDebug ? (
                     <>
-                      <Check className="w-4 h-4 text-[#2ED573]" />
+                      <Check className="w-4 h-4 text-[var(--good)]" />
                       Copied Debug Summary
                     </>
                   ) : (
                     <>
-                      <Bug className="w-4 h-4 text-[#9AA1AE]" />
+                      <Bug className="w-4 h-4 text-[var(--secondary)]" />
                       Copy Debug Summary
                     </>
                   )}
                 </button>
               </div>
-              <span className="text-[12px] font-mono text-[#5C6370]">
+              <span className="text-[12px] text-[var(--muted)]">
                 Closing window destroys WebView2 (0 MB idle RAM)
               </span>
             </section>
           </div>
         )}
       </main>
+      <CommandPalette snap={snap} tabs={TABS.map(t => t.id)} jump={id => setActiveTab(id as TabId)} error={handleError} />
 
       {editingModelId && (
         <ModelProfileModal
@@ -1638,12 +1600,12 @@ function HardwareToggleRow({
   return (
     <div
       className={`flex items-center justify-between gap-4 py-2 ${
-        last ? "" : "border-b border-[#262930]"
+        last ? "" : "border-b border-[var(--line)]"
       }`}
     >
       <div className="min-w-0">
-        <div className="text-[15px] font-medium text-[#F2F4F8]">{label}</div>
-        <div className="text-[13px] text-[#9AA1AE] mt-0.5">{description}</div>
+        <div className="text-[15px] font-medium text-[var(--ink)]">{label}</div>
+        <div className="text-[13px] text-[var(--secondary)] mt-0.5">{description}</div>
       </div>
       <button
         type="button"
@@ -1654,13 +1616,13 @@ function HardwareToggleRow({
         className={`relative h-7 w-12 shrink-0 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
           checked
             ? "bg-[var(--accent)] border-[var(--accent)]"
-            : "bg-[#0B0C0E] border-[#343842]"
+            : "bg-[var(--well)] border-[var(--edge)]"
         }`}
       >
         <span
           className={`block h-5 w-5 rounded-lg transition-transform ${
             checked
-              ? "translate-x-[22px] bg-[#0B0C0E]"
+              ? "translate-x-[22px] bg-[var(--well)]"
               : "translate-x-[2px] bg-[#646B7A]"
           }`}
         />

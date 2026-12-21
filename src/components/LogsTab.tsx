@@ -44,19 +44,19 @@ export function LogsTab({
   }, [lines.length, autoScroll]);
 
   return (
-    <div className="flex-1 min-h-[310px] flex flex-col gap-4">
+    <details open className="disclosure logs-view"><summary>Server output</summary>
       {/* Control Strip */}
-      <div className="bg-[#1A1C21] border border-[#262930] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+      <div className="bg-[var(--panel)] border border-[var(--line)] rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex flex-wrap items-center gap-4 min-w-0">
           {/* Segmented Rocker Switch */}
-          <div className="inline-flex bg-[#0B0C0E] p-1 border border-[#262930] rounded-lg">
+          <div className="inline-flex bg-[var(--well)] p-1 border border-[var(--line)] rounded-lg">
             <button
               type="button"
               onClick={() => onChangeStream("err")}
-              className={`h-[34px] px-4 rounded-lg text-[13px] font-mono font-semibold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+              className={`h-[34px] px-4 rounded-lg text-[13px] font-semibold cursor-pointer transition-colors ${
                 logStream === "err"
-                  ? "bg-[var(--accent)] text-[#0B0C0E]"
-                  : "text-[#9AA1AE] hover:text-[#F2F4F8]"
+                  ? "bg-[var(--accent)] text-[var(--well)]"
+                  : "text-[var(--secondary)] hover:text-[var(--ink)]"
               }`}
             >
               STDERR
@@ -64,17 +64,17 @@ export function LogsTab({
             <button
               type="button"
               onClick={() => onChangeStream("out")}
-              className={`h-[34px] px-4 rounded-lg text-[13px] font-mono font-semibold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+              className={`h-[34px] px-4 rounded-lg text-[13px] font-semibold cursor-pointer transition-colors ${
                 logStream === "out"
-                  ? "bg-[var(--accent)] text-[#0B0C0E]"
-                  : "text-[#9AA1AE] hover:text-[#F2F4F8]"
+                  ? "bg-[var(--accent)] text-[var(--well)]"
+                  : "text-[var(--secondary)] hover:text-[var(--ink)]"
               }`}
             >
               STDOUT
             </button>
           </div>
 
-          <span className="text-[13px] font-mono text-[#9AA1AE] truncate max-w-[420px]">
+          <span className="text-[13px] text-[var(--secondary)] truncate max-w-[420px]">
             {logPath || "No active run log"}
           </span>
         </div>
@@ -85,44 +85,44 @@ export function LogsTab({
             onClick={() => setAutoScroll((v) => !v)}
             className={`h-[38px] px-3.5 rounded-lg border text-[13px] font-medium cursor-pointer transition-colors ${
               autoScroll
-                ? "bg-[#2ED573]/15 border-[#2ED573]/50 text-[#2ED573]"
-                : "bg-[#121316] border-[#262930] text-[#9AA1AE] hover:border-[#343842] hover:text-[#F2F4F8]"
+                ? "bg-[var(--accent)]/15 border-[var(--accent)]/50 text-[var(--accent)]"
+                : "bg-[var(--canvas)] border-[var(--line)] text-[var(--secondary)] hover:border-[var(--edge)] hover:text-[var(--ink)]"
             }`}
           >
-            Auto-Scroll: {autoScroll ? "ON" : "OFF"}
+            Auto-scroll {autoScroll ? "on" : "off"}
           </button>
 
           <button
             type="button"
             onClick={onClearView}
-            className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-[38px] px-3.5 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5 text-[#9AA1AE]" />
+            <Trash2 className="w-3.5 h-3.5 text-[var(--secondary)]" />
             Clear View
           </button>
 
           <button
             type="button"
             onClick={onOpenLogsFolder}
-            className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-[38px] px-3.5 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-[#9AA1AE]" />
+            <FolderOpen className="w-3.5 h-3.5 text-[var(--secondary)]" />
             Open Folder
           </button>
 
           <button
             type="button"
             onClick={onCopyDebugSummary}
-            className="h-[38px] px-3.5 rounded-lg bg-[#121316] border border-[#262930] hover:border-[#343842] text-[13px] font-medium text-[#F2F4F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-[38px] px-3.5 rounded-lg bg-[var(--canvas)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] inline-flex items-center gap-1.5 cursor-pointer"
           >
             {copiedDebug ? (
               <>
-                <Check className="w-3.5 h-3.5 text-[#2ED573]" />
+                <Check className="w-3.5 h-3.5 text-[var(--accent)]" />
                 Copied Summary
               </>
             ) : (
               <>
-                <Bug className="w-3.5 h-3.5 text-[#9AA1AE]" />
+                <Bug className="w-3.5 h-3.5 text-[var(--secondary)]" />
                 Copy Debug Summary
               </>
             )}
@@ -131,28 +131,28 @@ export function LogsTab({
       </div>
 
       {/* Recessed Terminal Well */}
-      <div className="flex-1 min-h-0 bg-[#0B0C0E] border border-[#262930] rounded-lg overflow-y-auto p-4 font-mono text-[13px] leading-[1.6] select-text">
+      <div className="flex-1 min-h-0 bg-[var(--well)] border border-[var(--line)] rounded-lg overflow-y-auto p-4 text-[13px] leading-[1.6] select-text">
         {lines.length === 0 ? (
-          <div className="text-[#5C6370] py-6">
+          <div className="text-[var(--muted)] py-6">
             {logPath
               ? "Waiting for log output from llama-server.exe..."
-              : "Start the server from Console to stream live logs here."}
+              : "Launch a model from Dashboard to stream live logs here."}
           </div>
         ) : (
           <div className="flex flex-col">
             {lines.map((line, i) => {
-              let lineClass = "text-[#D8DCE3]";
+              let lineClass = "text-[var(--body)]";
               if (ERR_RE.test(line)) {
-                lineClass = "text-[#FF6B63]";
+                lineClass = "text-[var(--danger)]";
               } else if (WARN_RE.test(line)) {
-                lineClass = "text-[#FFB020]";
+                lineClass = "text-[var(--warn)]";
               }
               return (
                 <div
                   key={i}
-                  className="flex items-start hover:bg-[#16181D] px-1 -mx-1"
+                  className="flex items-start hover:bg-[var(--track)] px-1 -mx-1"
                 >
-                  <span className="w-11 text-right pr-3.5 text-[#5C6370] select-none shrink-0 tabular-nums">
+                  <span className="w-11 text-right pr-3.5 text-[var(--muted)] select-none shrink-0 tabular-nums">
                     {i + 1}
                   </span>
                   <span className={`whitespace-pre-wrap break-words flex-1 ${lineClass}`}>
@@ -165,6 +165,6 @@ export function LogsTab({
           </div>
         )}
       </div>
-    </div>
+    </details>
   );
 }
