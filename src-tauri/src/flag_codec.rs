@@ -92,6 +92,42 @@ pub fn append_dedup_layer(pairs: &mut Vec<(String, Option<String>)>, tokens: &[S
     }
 }
 
+/// llama.cpp cannot initialize a quantized V cache without flash attention.
+/// Apply after all overrides so launch, command preview and memory estimates agree.
+pub fn ensure_compatible_v_cache(pairs: &mut [(String, Option<String>)]) {
+    let value = |key: &str| {
+        pairs.iter().find_map(|(flag, val)| {
+            if canonical_flag_key(flag_name(flag)) != key {
+                return None;
+            }
+            val.as_deref().or_else(|| flag.split_once('=').map(|(_, v)| v))
+        })
+    };
+    if value("-fa") != Some("off") || !value("-ctv").is_some_and(|v| {
+        v.starts_with('q') || v.starts_with("iq")
+    }) {
+        return;
+    }
+    if let Some(pair) = pairs.iter_mut().find(|(flag, _)| canonical_flag_key(flag_name(flag)) == "-ctv") {
+        *pair = ("-ctv".into(), Some("f16".into()));
+    }
+}
+
+#[test]
+fn v_cache_uses_effective_flash_setting() {
+    for (layer, expected) in [
+        ("--flash-attn=off --cache-type-v=q4_0", "f16"),
+        ("-fa off -ctv q8_0", "f16"),
+        ("-fa off -ctv bf16", "bf16"),
+        ("-fa off --flash-attn on -ctv q8_0", "q8_0"),
+    ] {
+        let mut pairs = Vec::new();
+        append_dedup_layer(&mut pairs, &layer.split_whitespace().map(String::from).collect::<Vec<_>>());
+        ensure_compatible_v_cache(&mut pairs);
+        assert_eq!(pairs.last().unwrap().1.as_deref(), Some(expected));
+    }
+}
+
 #[test]
 fn preserves_custom() {
     let mut p = vec![];

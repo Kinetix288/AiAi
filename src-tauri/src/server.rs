@@ -176,6 +176,8 @@ pub fn assemble_server_args(
         append_dedup_layer(&mut pairs, &cfg.fallback.oom_extra_args);
     }
 
+    crate::flag_codec::ensure_compatible_v_cache(&mut pairs);
+
     // Enforce managed portable --slot-save-path after all user/preset/fallback layers,
     // stripping both space-separated and equals forms.
     crate::flag_codec::remove_flag(&mut pairs, "--slot-save-path");
@@ -2552,7 +2554,7 @@ fn safe_launch_args(cfg: &AppConfig, profile: &ModelConfig, paths: &PortablePath
     safe.presets.clear();
     safe.lora_path.clear();
     safe.extra_args.clear();
-    safe.base_args = "-fa off -c 16384 -ctk q8_0 -ctv q8_0 -ngl 99 --metrics"
+    safe.base_args = "-fa off -c 16384 -ctk q8_0 -ctv f16 -ngl 99 -np 1 --metrics"
         .split_whitespace().map(String::from).collect();
     assemble_server_args(cfg, &safe, "", false, paths)
 }
@@ -2565,7 +2567,7 @@ fn safe_launch_is_transient() {
     profile.extra_args = vec!["--spec-type".into(), "draft-mtp".into()];
     let before = profile.clone();
     let args = redact_cli_args(&safe_launch_args(&cfg, &profile, &paths)).join(" ");
-    assert!(args.contains("-fa off -c 16384 -ctk q8_0 -ctv q8_0 -ngl 99"));
+    assert!(args.contains("-fa off -c 16384 -ctk q8_0 -ctv f16 -ngl 99 -np 1"));
     assert!(!args.contains("draft-mtp"));
     assert_eq!(profile, before);
 }

@@ -2,6 +2,13 @@
 
 ## Current State & Resume Pointer
 
+- **Recovery build** - Local `feat/searxng-mcp`, `E:\workspace\release020\Search Preview\aiai-launcher-recovery.exe` (SHA-256 `34C8D24F44B34DBF344BEDE125DAA0C809B775D2461B650EFCE9C28C8773085F`). Exit earlier tray instances before opening this build. No live deployment, config edits, installer, push or tag change.
+- **Two startup failures** - Restored missing .kpack, hipblaslt and rocblas folders in the preview. Verified 1,070 runtime files by SHA-256. Safe Fallback now uses one slot and F16 V with Q8_0 K. Explicit Flash Attention off overrides incompatible quantized V flags in assembled commands.
+- **Evidence** - Direct offline llama-server tests with the original split Qwen4 35B GGUF reached healthy and produced four tokens on both normal and fallback arguments. Both registered searxng_search using the new executable. Mock search round trip passed. Optimized build passed. Rust 88/89, only the existing denied mklink /J test failed. Live launcher SHA-256 unchanged.
+- **Next** - Check the full Dashboard launch and live SearXNG query. The smoke tests used the preview runtime directly, without opening the GUI or contacting TrueNAS.
+
+## Earlier GGUF handoff
+
 - **Local GGUF selection** - On local branch `feat/searxng-mcp`, Dashboard and Models now open GGUF files in place, select the profile and preserve existing presets. External profiles use Unlink. The new executable is `E:\workspace\release020\Search Preview\aiai-launcher-gguf.exe`. The previous executable and preview configuration were preserved. No deployment or push.
 - **Checks** - TypeScript and Vite passed. Rust 87/88 with the same blocked junction test. Two new tests cover original launch paths, saved profiles, shard selection, name collisions and invalid headers. Mocked Edge passed 45/45 layouts and 9/9 open/cancel checks. Offline SearXNG round trip passed with the new executable. Live launcher hash unchanged.
 - **Next** - Exit the earlier preview from the tray, open the new executable and test the native picker with the real Qwen model. The real model and TrueNAS endpoint remain untested.

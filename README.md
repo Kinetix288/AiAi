@@ -34,6 +34,12 @@ Choose **Open GGUF** on the Dashboard or Models page, then select a file on any 
 
 Click **Launch** if the server is stopped. Switching to a different model while ready restarts the server. Wait for loading or generation to finish before switching. **Unlink** removes an external profile and keeps the original files. Use **Models > Import options** for a separate copy.
 
+### Troubleshooting ROCm startup
+
+Keep the runtime's support folders beside the DLLs when preparing a portable installation. For builds that ship them, include `.kpack`, `hipblaslt` and `rocblas` with their full directory structure. A missing Tensile library can cause the first inference to fail even after the model file opens.
+
+If the runtime reports that a quantized V cache requires Flash Attention, try **Restart with Safe Fallback**. It uses a 16,384-token context, one slot, Q8_0 keys and F16 values with Flash Attention off. Saved profiles stay intact. For normal launches with Flash Attention explicitly off, AiAi also substitutes F16 for a quantized V cache. If a driver disables Flash Attention automatically, choose F16 in the model profile.
+
 ## Web search with SearXNG
 
 Use a tool-capable model such as Qwen Instruct, its tool-aware chat template (normally with `--jinja`), and a llama.cpp build supporting `--mcp-servers-json`. Keep llama-server on localhost. SearXNG can run on a different machine on your private network. Its HTTP `/search` API must allow JSON.
