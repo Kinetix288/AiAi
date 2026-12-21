@@ -2,11 +2,24 @@
 
 ## Current State & Resume Pointer
 
+### Standing instructions for both copies
+
+Keep the developer build and the user's experiment copy on the same launcher version. Work in `E:\workspace\release020\repo` on `feat/searxng-mcp`. After each launcher change run tests, `npm.cmd run build:pair` and `npm.cmd run check:pair`. The build compiles once, stages the experiment executable and verifies both copies. There is no background watcher. If the launcher is locked, preserve the session and retry the paired build after it closes.
+
+| Purpose | Stable path |
+| --- | --- |
+| Developer build | `E:\workspace\release020\repo\src-tauri\target\release\aiai-launcher.exe` |
+| User experiments | `E:\workspace\release020\Search Preview\aiai-launcher.exe` |
+
+Both folders contain the same `AIAI-BUILD.json` with version, build input digest, size and executable SHA-256. Keep user settings, MCP configuration, models, chats, caches, logs and runtime separate. Never change the protected live install at `E:\AIAI`. Only the two listed copies participate. The initial paired build passed TypeScript, Vite, Cargo release compilation, SHA-256 comparison and independent file checks. All three paired update tests passed.
+
+### Latest launcher changes
+
 - **Command editor** - Model profile > Command preview accepts direct edits. Save profile and Apply & Restart validate the draft against the Rust command preview. Apply to profile stages changes without writing the config. New flags use the preview preset. Existing flags use their original layer. A managed context change updates the model memory plan. Executable, model, credentials and network flags are protected. Preferences fallback preview stays read-only. TypeScript, Vite, optimized preview build and four command tests passed. Mocked Edge verified editing, validation, discard and saving at nine size/scale combinations, including a separate memory-enabled run. No live model or user profile was changed.
 
 - **Earlier test safety** - The local compaction script now checks free RAM before each request and every 500 ms while waiting. Below 2.5 GiB it cancels only its own request. It cannot protect the separate model loading step. Three simulated checks passed via `node tests/compaction-memory.test.cjs`. No launcher changes in this pass. The revised attribution prompts still need an idle-machine Qwen run.
 
-- **Preview** - `feat/searxng-mcp`, 2026-12-21. Run `E:\workspace\release020\Search Preview\aiai-launcher.exe` (8,557,568 bytes, SHA-256 `5AD1EA4C5E9E54B5F8813EF4982C8A5CCDB56CB4A7B9F652929B8DA9B5AE16C5`). Earlier preview paths are historical. The live executable retained its original SHA-256. No installer, merge or tag.
+- **Preview** - `feat/searxng-mcp`, 2026-12-21. Run `E:\workspace\release020\Search Preview\aiai-launcher.exe` (8,557,568 bytes, SHA-256 `E77C433EA65BFB89B71F55EC08D99A54C0F101B02C423993A8C9F1FD945B6138`). Earlier preview paths are historical. The live executable retained its original SHA-256. No installer, merge or tag.
 - **Memory** - The 16K Czech news session compacted at 13,406 tokens. Set the preview's active Qwen model to Balanced 32K with GPU KV, one slot, Q8 keys, F16 values and a 2 GiB RAM prompt cache. Original model flags preserved. SSD prompt caching and cross-chat source recall remain opt-in in Preferences. The context indicator uses active or cached slot data. Prompt reuse does not extend the active window.
 - **Article redirects and privacy** - The reader follows up to three same-origin HTTPS redirects with a shared deadline and pinned addresses. It rejects loops, credentials and other origins. Managed source storage requires both an explicit child argument and a root. Offline tests confirmed that a stale environment variable alone cannot enable recall. With opt-in, lookup by ID or keywords found the matching passage and ignored corrupt and unmatched records.
 - **Research** - Shorter search snippets and article pages, deduplication and compaction instructions to retain evidence IDs, dates, allegations and uncertainty. Optional local recall keeps up to 100 matched passages. A quote match does not establish truth. Saved UI preferences or custom flags may override defaults.

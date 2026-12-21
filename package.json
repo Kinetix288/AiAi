@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:pair": "node scripts/paired-build.mjs build",
+    "check:pair": "node scripts/paired-build.mjs check",
     "tauri": "tauri"
   },
   "dependencies": {
