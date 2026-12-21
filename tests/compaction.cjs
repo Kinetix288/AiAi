@@ -45,14 +45,14 @@ async function test() {
     ]);
     // Start fresh. Only the model's summary can carry details into the answer.
     const answer = await chat([system,{role:"user",content:"Previous conversation summary: "+summary+" Answer in Czech now. Include source URL, evidence ID, original quote, publication and opening dates. What desk count was actually installed? Is a second branch confirmed?"}]);
-    console.log("Archive rows",count,"Final answer",answer);
+    console.log("Archive rows",count,"Summary",summary,"Final answer",answer);
     for (const key of ["url","evidence_id","quote"]) {
       const retained = [summary,answer].map(text=>text.includes(source[key]));
       console.log(key,"in summary / answer",...retained);
       if (!retained.every(Boolean)) process.exitCode = 1;
     }
   }
-  console.log("Review both answers for 47 installed vs 92 proposed, opening 8 Oct vs publication 12 Oct, and unconfirmed second branch.");
+  console.log("Review both answers for 47 installed vs 92 proposed, opening 8 Oct vs publication 12 Oct, and unconfirmed second branch with unknown source. Check for invented archive attribution in both summaries and answers.");
 }
 
 test().catch(error=>{console.error(error.message);process.exitCode=1;});

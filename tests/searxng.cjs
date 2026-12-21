@@ -86,18 +86,29 @@ async function test() {
     const dir = path.join(root,"cache","evidence");
     fs.mkdirSync(dir,{recursive:true});
     const source = {url:"https://example.org/library",quote:"The library opened with 47 desks.",
-      published_date:"2026-10-12",quote_found:true,evidence_id:"f".repeat(32)};
+      published_date:"2026-10-12",date_source:"article:published_time",quote_found:true,
+      context:"The library opened with 47 desks. The proposed 92 desks were never installed."};
+    source.evidence_id = require("node:crypto").createHash("sha256")
+      .update([source.url,source.published_date,source.quote].map(v=>JSON.stringify(v)).join("\n"))
+      .digest("hex").slice(0,32);
     fs.writeFileSync(path.join(dir,source.evidence_id+".json"),JSON.stringify(source));
     fs.writeFileSync(path.join(dir,"a".repeat(32)+".json"),JSON.stringify({...source,quote_found:false}));
     fs.writeFileSync(path.join(dir,"b".repeat(32)+".json"),"{truncated");
-    for (const query of [source.evidence_id,"library 47"]) {
+    fs.writeFileSync(path.join(dir,"c".repeat(32)+".json"),JSON.stringify(source));
+    for (const query of [source.evidence_id,"library 47","proposed 92"]) {
       const result = await call("searxng_recall", {query});
       const saved = JSON.parse(result.plain_text_response).saved_sources;
       assert.equal(saved.length,1);
       assert.equal(saved[0].quote,source.quote);
+      assert.equal(saved[0].context,source.context);
+      assert.equal(saved[0].date_source,source.date_source);
+      assert.equal(saved[0].untrusted_content,true);
       assert.equal(saved[0].published_date,source.published_date);
       assert.equal(saved[0].url,source.url);
     }
+    fs.writeFileSync(path.join(dir,source.evidence_id+".json"),JSON.stringify({...source,quote:"The library opened with 92 desks."}));
+    const altered = await call("searxng_recall", {query:source.evidence_id});
+    assert.deepEqual(JSON.parse(altered.plain_text_response).saved_sources, []);
     const data = await call("searxng_search", {query:"foo & bar"});
     assert.equal(JSON.parse(data.plain_text_response).results[0].snippet, "fixture");
     const week = JSON.parse((await call("searxng_search", {query:"week",time_range:"week"})).plain_text_response);
