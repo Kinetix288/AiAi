@@ -1,8 +1,19 @@
-# AIAI Launcher v0.2.0
+# AIAI Launcher · v0.3.0 preview
 
 A Windows 11 tray controller for a local `llama-server` with AMD ROCm/HIP. Closing the Dashboard destroys its WebView2 window. Reopen it from the tray. The Dashboard supports 100%, 110% and 125% scaling.
 
-## Install or upgrade
+## Preview workflow
+
+- **Dashboard → Optimize** checks AMD VRAM, free physical RAM, split files and GGUF layers. Review the speed or long-context draft before saving. Estimates reserve 15% VRAM and 3 GiB of RAM. Shared memory plans apply context and KV changes to every preset. Weight distribution, other applications and runtime overhead can change actual fit.
+- **Optimize → Compare presets** estimates memory. Sampling JSON transfers only five numeric sampling flags. Previous profiles are held in memory for the last 12 saves across models. Restoring replaces the draft including tool choices. Review Access before saving.
+- **Save profile** keeps the current session. A pending-settings card offers a cancellable restart after at least eight seconds of idle metrics. Unknown metrics prevent automatic restart. New traffic can still race a restart. **Performance & benchmarks → Compare speeds** restarts with confirmation for each preset, tests the original last and ranks generation speed. Stopping leaves the current preset active.
+- **Access** is per preset. Custom preserves existing behavior, including the optional full-session shell. Chat and Long context use localhost without managed tools. Apply the longer window separately under Optimize. Private adds --offline and does not provide OS network isolation. Research uses the existing SearXNG setup. Remove conflicting custom tool flags before switching to managed modes.
+- **Coding and Agent** can expose local notebook search and three fixed operations. Windows prompts separately for each directory listing, subdirectory listing or Windows version request. Listing is limited to the launcher's workspace subfolder. The last 100 approval decisions are stored in tool-decisions.log. The separate Custom shell has full user permissions once approved for the session.
+- **Agent** supports one trusted private IPv4 HTTP MCP server per preset. Enter IP:port to use /mcp, a full URL, or import a single URL-only mcpServers JSON entry. Use Test and list tools, select individual tools, save and restart. The bridge supports MCP 2025-03-26 with JSON or single-line SSE replies, up to 64 advertised names and 32 selections. No credentials, redirects or imported executables. Enabled remote tools can transmit data or make changes without Windows prompts. Only use trusted endpoints. Plain SearXNG belongs in Research.
+- **Notes** stores a local plain-text notebook per model, up to 256 KiB. Paste a summary or append TXT/Markdown, then save separately before changing tabs. Saving an empty notebook removes it. Enabled models can retrieve matching lines. No automatic chat import. Saved evidence lookup returns up to three historical excerpts from source retention. Verify current claims separately.
+- **Runtime** can request a specific lower build after Check Now with the model unloaded. It requires a stable Windows gfx110X ZIP with a trusted SHA-256 from the latest 50 upstream releases. The existing installer verifies the archive and ROCm0 and rolls back failed installations.
+
+## Install or upgrade the published v0.2.0
 
 Download the x64 NSIS installer and `SHA256.txt` from [GitHub Releases](https://github.com/Kinetix288/AiAi/releases). Compare the full checksum before running setup.
 

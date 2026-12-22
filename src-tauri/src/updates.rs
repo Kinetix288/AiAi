@@ -807,15 +807,15 @@ mod tests {
         assert!(!is_newer_semver("0.1.0", "not-a-semver"));
         assert!(!is_newer_semver("0.1.0", "v1.2"));
 
-        // Verify current package version (0.2.0) comparisons
+        // Verify current package version (0.3.0) comparisons
         let pkg = env!("CARGO_PKG_VERSION");
-        assert_eq!(pkg, "0.2.0");
-        assert!(!is_newer_semver(pkg, "0.2.0"));
-        assert!(!is_newer_semver(pkg, "v0.2.0"));
+        assert_eq!(pkg, "0.3.0");
+        assert!(!is_newer_semver(pkg, "0.3.0"));
+        assert!(!is_newer_semver(pkg, "v0.3.0"));
         assert!(!is_newer_semver(pkg, "0.1.9"));
-        assert!(is_newer_semver(pkg, "0.2.1"));
-        assert!(is_newer_semver(pkg, "v0.3.0"));
-        assert!(!is_newer_semver(pkg, "0.2.1-beta.1"));
+        assert!(is_newer_semver(pkg, "0.3.1"));
+        assert!(is_newer_semver(pkg, "v0.4.0"));
+        assert!(!is_newer_semver(pkg, "0.3.1-beta.1"));
     }
 
     #[test]
@@ -873,5 +873,41 @@ mod tests {
         let stripped = parse_launcher_release_response("0.2.0", 200, evil);
         assert!(stripped.update_available);
         assert_eq!(stripped.release_url, None);
+    }
+}
+
+
+/// Select a specific older build exclusively from official, published release metadata.
+pub async fn older_runtime(request:&str,current:&str)->Result<RuntimeUpdateInfo,String>{
+    validate_older(request,current)?;
+    let client=reqwest::Client::builder().user_agent(concat!("AiAi/",env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(20)).build().map_err(|e|e.to_string())?;
+    let releases:Vec<serde_json::Value>=client.get("https://api.github.com/repos/lemonade-sdk/llamacpp-rocm/releases?per_page=50")
+        .send().await.and_then(|r|r.error_for_status()).map_err(|e|e.to_string())?
+        .json().await.map_err(|e|e.to_string())?;
+    for value in releases {
+        if value["draft"]!=false||value["prerelease"]!=false{continue}
+        let Ok(release)=serde_json::from_value::<GhRelease>(value) else{continue};
+        if parse_llama_version(&release.tag_name).as_deref()!=Some(request){continue}
+        let Some(asset)=match_rocm_asset(&release.assets) else{continue};
+        let Some(hash)=asset.digest.as_deref().and_then(parse_sha256_digest) else{continue};
+        return Ok(RuntimeUpdateInfo{current_version:Some(current.into()),latest_version:Some(request.into()),
+            update_available:true,asset_name:Some(asset.name.clone()),asset_url:Some(asset.browser_download_url.clone()),
+            asset_sha256:Some(hash),release_url:Some(release.html_url),error:None})
+    }
+    Err("No matching stable gfx110X archive with a digest in the last 50 releases.".into())
+}
+fn validate_older(request:&str,current:&str)->Result<(),String>{
+    let number=|tag:&str|parse_llama_version(tag).filter(|x|x==tag).and_then(|x|x[1..].parse::<u32>().ok());
+    if !matches!((number(request),number(current)),(Some(a),Some(b)) if a<b){
+        return Err("Enter a lower build number, for example b1420. Run Check Now first.".into())
+    }
+    Ok(())
+}
+#[test]
+fn older_builds_only(){
+    assert!(validate_older("b1234","b1300").is_ok());
+    for name in ["b1300","b1500","../b1234","https://example.com/b1234"]{
+        assert!(validate_older(name,"b1300").is_err())
     }
 }

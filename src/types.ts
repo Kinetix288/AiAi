@@ -90,6 +90,7 @@ export interface DxgiVramInfo {
 }
 
 export interface TelemetrySnapshot {
+  free_ram_mib?:number
   context_used: number | null;
   context_limit: number | null;
   vram: DxgiVramInfo | null;
@@ -193,7 +194,9 @@ export interface HfImportProgress {
   message: string;
 }
 
+export type Access={mode:string,workspace:boolean,notes:boolean,url:string,tools:string[]}
 export interface PresetProfileConfig {
+  access?:Access
   args: string[];
   lora_path: string;
 }
@@ -260,6 +263,8 @@ export interface ClearCacheResult {
 }
 
 export interface ServerSnapshot {
+  pending_settings:boolean
+  restart_queued:boolean
   status: ServerStateKind;
   active_model_id: string;
   active_model_name: string;

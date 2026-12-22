@@ -379,6 +379,7 @@ fn local_profile(name: &str, path: &str, alias: &str, repo: &str) -> ModelConfig
     presets.insert(
         "default".to_string(),
         PresetConfig {
+            access: Default::default(),
             args: vec!["-c".into(), "16384".into()],
             lora_path: String::new(),
         },

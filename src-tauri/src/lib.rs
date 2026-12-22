@@ -14,6 +14,20 @@ mod launch;
 pub mod logs;
 pub mod mcp;
 pub mod memory;
+mod optimizer;
+pub mod access;
+#[tauri::command]
+fn profile_versions(mgr:State<'_,Arc<ServerManager>>,model_id:String)->Vec<(String,ModelConfig)>{
+    mgr.revisions(&model_id)
+}
+#[tauri::command]
+fn queue_restart(app:AppHandle,mgr:State<'_,Arc<ServerManager>>,enable:bool)->Result<(),String>{
+    mgr.queue_restart(&app,enable)
+}
+#[tauri::command]
+fn saved_evidence(mgr:State<'_,Arc<ServerManager>>,query:String)->Result<String,String>{
+    evidence::recall(&mgr.paths,&query)
+}
 pub mod migration;
 pub mod models;
 pub mod paths;
@@ -202,11 +216,12 @@ async fn run_speed_test(
 
 #[tauri::command]
 async fn update_rocm_runtime(
+    older: Option<String>,
     app: AppHandle,
     mgr: State<'_, Arc<ServerManager>>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(&mgr);
-    mgr.update_rocm_runtime(app).await
+    mgr.update_rocm_runtime(app,older).await
 }
 
 #[tauri::command]
@@ -408,6 +423,8 @@ pub fn run(
         .invoke_handler(tauri::generate_handler![
             dashboard_ready,
             memory::save_memory_plan,
+            optimizer::optimize, profile_versions,queue_restart,saved_evidence,
+            access::notebook, access::test_endpoint, access::audit,
             memory::prompt_cache,
             mcp::get_searxng,
             mcp::set_searxng,

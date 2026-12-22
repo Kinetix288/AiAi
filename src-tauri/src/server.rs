@@ -67,6 +67,8 @@ pub struct ServerSnapshot {
     pub updates_checking: bool,
     pub rocm_updating: bool,
     pub last_benchmark: Option<BenchmarkResult>,
+    pub pending_settings: bool,
+    pub restart_queued: bool,
     pub benchmark_running: bool,
     pub benchmark_history: Vec<BenchmarkHistoryEntry>,
     pub best_runs: Vec<usize>,
@@ -95,6 +97,9 @@ struct Attempt {
 }
 
 struct InnerState {
+    launched: Option<Vec<std::ffi::OsString>>,
+    waiting: Option<(AppConfig, Instant)>,
+    revisions: Vec<(String, String, ModelConfig)>,
     recovered: Option<Recovery>,
     config: AppConfig,
     models: Vec<DiscoveredModel>,
@@ -386,6 +391,7 @@ impl ServerManager {
                 last_exit_instant: None,
                 active_cancel: None,
                 active_run_id: 0,
+                launched: None, waiting: None, revisions: Vec::new(),
                 running: None,
             }),
         }
@@ -393,6 +399,47 @@ impl ServerManager {
 
     pub fn config_clone(&self) -> AppConfig {
         self.inner.lock().unwrap().config.clone()
+    }
+
+    fn pending(&self,g:&InnerState)->bool {
+        let c=&g.config;
+        g.running.is_some() && g.launched.as_ref().is_some_and(|args|
+            c.models.get(&c.active.model).is_some_and(|m| *args!=crate::access::signature(c,m,&self.paths)))
+    }
+
+    pub fn revisions(&self,id:&str)->Vec<(String,ModelConfig)> {
+        self.inner.lock().unwrap().revisions.iter().filter(|(k,_,_)|k==id)
+            .map(|(_,date,m)|(date.clone(),m.clone())).collect()
+    }
+
+    pub fn queue_restart(&self,app:&AppHandle,enable:bool)->Result<(),String>{
+        {
+            let mut g=self.inner.lock().unwrap();
+            if enable && (!self.pending(&g) || g.benchmark_running || !matches!(g.status,ServerStateKind::Ready|ServerStateKind::Generating)){
+                return Err("No pending settings or server busy.".into())
+            }
+            g.waiting=enable.then(||(g.config.clone(),Instant::now()));
+        }
+        self.emit_state(app);
+        Ok(())
+    }
+
+    fn restart_idle<'a>(self:&'a Arc<Self>,app:&'a AppHandle,id:u64)
+        ->std::pin::Pin<Box<dyn std::future::Future<Output=bool>+Send+'a>>{
+        Box::pin(async move{
+            let Ok(_lock)=self.op_lock.try_lock() else{return false};
+            {
+                let mut g=self.inner.lock().unwrap();
+                if g.active_run_id!=id || g.benchmark_running || g.status!=ServerStateKind::Ready
+                    || self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) || !self.pending(&g)
+                    || !g.waiting.as_ref().is_some_and(|(cfg,t)|cfg==&g.config && t.elapsed()>=Duration::from_secs(8)){
+                    return false
+                }
+                g.waiting=None;
+            }
+            let _=self.start_server_locked(app.clone(),false,false).await;
+            true
+        })
     }
 
     pub fn snapshot(&self, app: &AppHandle) -> ServerSnapshot {
@@ -438,6 +485,8 @@ impl ServerManager {
             updates_checking: guard.updates_checking,
             rocm_updating: guard.rocm_updating,
             last_benchmark: guard.last_benchmark.clone(),
+            pending_settings: self.pending(&guard),
+            restart_queued: guard.waiting.as_ref().is_some_and(|(cfg,_)|cfg==&guard.config),
             benchmark_running: guard.benchmark_running,
             benchmark_history: guard.benchmark_history.recent(usize::MAX),
             best_runs: guard.benchmark_history.best_indices().into_iter()
@@ -470,6 +519,7 @@ impl ServerManager {
     async fn stop_internal(&self) {
         let (cancel_tx, running_arc) = {
             let mut guard = self.inner.lock().unwrap();
+            guard.waiting = None;
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
             guard.recovered = None;
             (guard.active_cancel.take(), guard.running.take())
@@ -503,6 +553,7 @@ impl ServerManager {
     pub fn force_kill_sync(&self) {
         let (cancel_tx, running_arc) = {
             let mut guard = self.inner.lock().unwrap();
+            guard.waiting = None;
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
             guard.recovered = None;
             (guard.active_cancel.take(), guard.running.take())
@@ -704,7 +755,7 @@ impl ServerManager {
             return Err(e);
         }
         let remember = model_cfg.memory.as_ref().is_some_and(|p| p.remember_sources);
-        if let Err(e) = crate::mcp::configure(&self.paths, &mut args, remember) {
+        if let Err(e) = crate::access::configure(&self.paths,&cfg,&model_cfg,&mut args,remember) {
             self.set_error_state(&app, None, e.clone(), Vec::new());
             return Err(e);
         }
@@ -722,6 +773,11 @@ impl ServerManager {
                     "LLAMA_ARG_TOOLS_RUNTIME","LLAMA_ARG_CONNECT","LLAMA_ARG_CONNECT_CODE","LLAMA_ARG_CORS_ORIGINS"] {
             cmd.env_remove(key);
         }
+        if crate::access::managed(&cfg,&model_cfg) {
+            for (key,_) in std::env::vars_os(){
+                if key.to_string_lossy().to_ascii_uppercase().starts_with("LLAMA_ARG_"){cmd.env_remove(key);}
+            }
+        }
         cmd.args(&args)
             .env("HIP_VISIBLE_DEVICES", &cfg.general.hip_visible_devices)
             .stdout(Stdio::piped())
@@ -738,6 +794,7 @@ impl ServerManager {
         if recovery.is_some() && self.inner.lock().unwrap().config != cfg {
             return Err("Settings changed while preparing recovery. Launch again.".into());
         }
+        let launched=crate::access::signature(&cfg,&model_cfg,&self.paths);
         let attempt = if use_fallback || recovery.is_some() {
             None
         } else {
@@ -783,8 +840,10 @@ impl ServerManager {
             if self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("Launcher is closing.".into());
             }
+            guard.waiting = None;
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
             guard.active_cancel = Some(cancel_tx);
+            guard.launched=(!use_fallback).then_some(launched);
             guard.running = Some(Arc::clone(&proc_arc));
             guard.last_log_pair = Some(log_pair.clone());
             guard.active_run_id
@@ -982,6 +1041,13 @@ impl ServerManager {
                     changed
                 };
                 if changed { self.emit_state(&app); }
+                let queued={
+                    let mut g=self.inner.lock().unwrap();
+                    if g.waiting.as_ref().is_some_and(|(cfg,_)|cfg!=&g.config){g.waiting=None;}
+                    g.waiting.is_some()
+                };
+                if queued && !generating && !last_fingerprint.is_empty() && last_activity.elapsed()>=Duration::from_secs(8)
+                    && self.restart_idle(&app,run_id).await {return}
             } else {
                 last_activity = Instant::now();
             }
@@ -1080,6 +1146,7 @@ impl ServerManager {
             if guard.active_run_id != run_id {
                 return;
             }
+            guard.waiting=None;
             guard.running = None;
             guard.active_cancel = None;
             guard.last_exit_instant = Some(Instant::now());
@@ -1473,6 +1540,7 @@ impl ServerManager {
             if guard.status != ServerStateKind::Ready {
                 return Err("Server must be Ready (idle) to run a speed test".to_string());
             }
+            if self.pending(&guard){return Err("Restart with saved settings before benchmarking.".into())}
             if guard.recovered.is_some() {
                 return Err("Save the recovered settings before benchmarking this preset.".into());
             }
@@ -1551,16 +1619,24 @@ impl ServerManager {
         res
     }
 
-    pub async fn update_rocm_runtime(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+    pub async fn update_rocm_runtime(self: &Arc<Self>, app: AppHandle, older:Option<String>) -> Result<(), String> {
         let _op = self.op_lock.lock().await;
 
+        let selected=if let Some(build)=older {
+            let current={
+                let g=self.inner.lock().unwrap();
+                if g.running.is_some() || g.benchmark_running{return Err("Unload the model before switching runtime.".into())}
+                g.updates.as_ref().and_then(|u|u.runtime.current_version.clone()).ok_or("Check the installed runtime first.")?
+            };
+            Some(updates::older_runtime(&build,&current).await?)
+        }else{None};
         let (was_active, asset_url, asset_name, asset_sha256, install_dir, cache_dir, cooldown_ms) = {
             let mut guard = self.inner.lock().unwrap();
             if guard.rocm_updating {
                 return Err("ROCm runtime update already in progress".to_string());
             }
 
-            let runtime = guard.updates.as_ref().map(|u| &u.runtime).ok_or_else(|| {
+            let runtime = selected.as_ref().or_else(||guard.updates.as_ref().map(|u| &u.runtime)).ok_or_else(|| {
                 "Run 'Check Now' first to discover the latest ROCm release".to_string()
             })?;
             let url = runtime.asset_url.clone().ok_or_else(|| {
@@ -2198,6 +2274,16 @@ impl ServerManager {
                 }
             }
         }
+        for (name,preset) in &profile.presets {
+            preset.access.validate()?;
+            if !preset.access.absent() {
+                let mut cfg=self.config_clone();
+                cfg.active.preset=name.clone();
+                cfg.active.model=model_id.clone();
+                let mut args=assemble_server_args(&cfg,&profile,name,false,&self.paths);
+                crate::access::configure(&self.paths,&cfg,&profile,&mut args,false).map_err(|e|format!("{name}: {e}"))?;
+            }
+        }
         if profile.presets.is_empty() {
             return Err("Model must have at least one preset".to_string());
         }
@@ -2210,18 +2296,18 @@ impl ServerManager {
 
         {
             let mut guard = self.inner.lock().unwrap();
-            guard
-                .config
-                .models
-                .insert(model_id.clone(), profile.clone());
-            if guard.config.active.model == model_id
-                && !profile.presets.contains_key(&guard.config.active.preset)
-            {
-                if let Some(first_preset) = profile.preset_order.first() {
-                    guard.config.active.preset = first_preset.clone();
-                }
+            let mut next = guard.config.clone();
+            let previous = next.models.insert(model_id.clone(),profile.clone());
+            if next.active.model==model_id && !profile.presets.contains_key(&next.active.preset) {
+                next.active.preset=profile.preset_order[0].clone();
             }
-            guard.config.save_atomic(&self.paths.config_path)?;
+            next.save_atomic(&self.paths.config_path)?;
+            if let Some(old)=previous.filter(|m|m!=&profile){
+                guard.revisions.insert(0,(model_id.clone(),chrono::Local::now().format("%m-%d %H:%M:%S").to_string(),old));
+                guard.revisions.truncate(12);
+                guard.waiting=None;
+            }
+            guard.config=next;
             let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
             guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
             if guard.recovered.as_ref().is_some_and(|r| r.active.model == model_id && profile.memory == r.working.memory &&
@@ -2454,12 +2540,17 @@ impl ServerManager {
 
 fn parse_activity(body: &str) -> Option<(bool, String)> {
     let mut active = None;
+    let mut deferred=false;
     let mut fingerprint = String::new();
     for line in body.lines() {
         let mut fields = line.split_whitespace();
         let Some(metric) = fields.next() else { continue };
         match metric.split('{').next()? {
-            "llamacpp:requests_processing" => active = Some(fields.next()?.parse::<f64>().ok()? > 0.),
+            name @ ("llamacpp:requests_processing"|"llamacpp:requests_deferred") => {
+                let n=fields.next()?.parse::<f64>().ok()?;
+                if !n.is_finite() || n<0.0{return None}
+                if name.ends_with("processing"){active=Some(active.unwrap_or(false)||n>0.)}else{deferred|=n>0.}
+            },
             "llamacpp:tokens_predicted_total" | "llamacpp:prompt_tokens_total" => {
                 fingerprint.push_str(fields.next()?);
                 fingerprint.push('/');
@@ -2467,7 +2558,7 @@ fn parse_activity(body: &str) -> Option<(bool, String)> {
             _ => {}
         }
     }
-    Some((active?, fingerprint))
+    Some((active?||deferred, fingerprint))
 }
 
 #[cfg(test)]
@@ -2791,7 +2882,8 @@ fn safe_launch_is_transient() {
 
 #[test]
 fn tray_activity_is_unknown_when_metrics_are_missing() {
-    assert_eq!(parse_activity("# HELP test\n"), None);
+    assert_eq!(parse_activity("llamacpp:requests_processing 0\nllamacpp:requests_deferred 1").unwrap().0,true);
+        assert_eq!(parse_activity("# HELP test\n"), None);
     assert_eq!(parse_activity("llamacpp:requests_processing 1\nllamacpp:tokens_predicted_total 64\n"),
         Some((true, "64/".into())));
     assert_eq!(parse_activity("llamacpp:requests_processing 0").unwrap().0, false);

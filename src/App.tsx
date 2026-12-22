@@ -1,3 +1,5 @@
+import { diagnose } from "./utils/tuning"
+import { Race } from "./components/Studio"
 import { BenchmarkMatrix } from "./components/BenchmarkMatrix";
 import {CommandPalette,copyApi} from "./components/CommandPalette"
 import { Diagnostics } from "./components/Diagnostics";
@@ -95,13 +97,15 @@ export default function App() {
   const [defenderInfo, setDefenderInfo] = useState<DefenderCheckResult | null>(
     null
   );
+  const [older,setOlder]=useState("")
+  const [confirmOlder,askOlder]=useState("")
   const [confirmRocmUpdate, setConfirmRocmUpdate] = useState(false);
   const [rocmProgress, setRocmProgress] = useState<RocmUpdateProgress | null>(
     null
   );
 
   // Phase 3 states
-  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options"|"Recovery">("Preset")
+  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options"|"Optimize"|"Recovery">("Preset")
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [idleInput, setIdleInput] = useState("25");
@@ -621,6 +625,7 @@ export default function App() {
               </button>
             </div>
 
+            <p className="profile-tip">{diagnose([snap.crash_info.message,...snap.crash_info.stderr_tail].join(" "))}</p>
             {snap.crash_info.stderr_tail.length > 0 && (
               <pre className="rounded-lg bg-[var(--well)] border border-[var(--line)] p-4 text-[13px] leading-[1.55] text-[var(--danger)] overflow-x-auto max-h-48 select-text">
                 {snap.crash_info.stderr_tail.join("\n")}
@@ -747,6 +752,8 @@ export default function App() {
                 </div>
 
                 <div className="launch-actions">
+                  <button className="link-action" disabled={!snap.active_model_id||!!busyAction}
+                    onClick={()=>{setProfileTab("Optimize");setEditingModelId(snap.active_model_id)}}>Optimize</button>
                   <button type="button" className="link-action"
                     disabled={!snap.active_model_id || !!busyAction || snap.rocm_updating}
                     onClick={()=>{setProfileTab("Launch options"); setEditingModelId(snap.active_model_id)}}>
@@ -820,6 +827,9 @@ export default function App() {
               )}
 
             {/* Predicted memory remains visible before launch. */}
+            {snap.pending_settings && <div className="tools studio"><strong>{snap.restart_queued?"Restart queued":"Saved changes pending"}</strong>
+              <p>Wait for 8 seconds of idle metrics before restarting. A new request could still arrive during restart.</p>
+              <button disabled={!!busyAction||snap.benchmark_running} onClick={()=>runAction("queue",()=>invoke("queue_restart",{enable:!snap.restart_queued}))}>{snap.restart_queued?"Cancel queued restart":"Restart when idle"}</button></div>}
             {snap.recovered && (
               <div className="recovery-notice" role="status">
                 <div>
@@ -904,6 +914,7 @@ export default function App() {
                 {telemetry.context_used >= telemetry.context_limit * 0.8 && <span className="context-warning">Near limit</span>}
               </div>
             )}
+            {telemetry?.free_ram_mib!=null&&<div className="profile-tip">Available system RAM · {(telemetry.free_ram_mib/1024).toFixed(1)} GiB</div>}
             <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
             <details className="disclosure">
               <summary><Activity size={17}/> Performance &amp; benchmarks</summary>
@@ -1002,6 +1013,7 @@ export default function App() {
                     </p>
                   </div>
 
+                  <Race snap={snap}/>
                   <button
                     type="button"
                     onClick={() =>
@@ -1475,6 +1487,16 @@ export default function App() {
                       </div>
                     </div>
                   )}
+
+                  {snap.updates?.runtime.current_version&&!snap.rocm_updating&&<details className="studio tools">
+                    <summary>Install an earlier ROCm build</summary>
+                    <p>Unload first. Choose an older stable gfx110X build from the latest 50 releases. Older builds can lack fixes.</p>
+                    <input aria-label="Older build" placeholder="b1420" value={older} onChange={e=>{askOlder("");setOlder(e.target.value)}}/>
+                    {confirmOlder?<><button disabled={!!busyAction||isServerActive} onClick={()=>{
+                      askOlder("");runAction("rocm-update",()=>invoke("update_rocm_runtime",{older:confirmOlder}))
+                    }}>Replace {snap.updates.runtime.current_version} with {confirmOlder}</button>
+                    <button onClick={()=>askOlder("")}>Cancel</button></>:<button disabled={!!busyAction||isServerActive||!/^b\d{3,6}$/.test(older)} onClick={()=>askOlder(older)}>Review downgrade</button>}
+                  </details>}
 
                   {!snap.rocm_updating &&
                     snap.updates?.runtime.update_available &&

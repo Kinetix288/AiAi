@@ -16,6 +16,7 @@ pub struct ParsedMetrics {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
+    pub free_ram_mib: Option<u64>,
     pub context_used: Option<u64>,
     pub context_limit: Option<u64>,
     pub vram: Option<DxgiVramInfo>,
@@ -206,6 +207,7 @@ pub async fn poll_live_telemetry(
     };
 
     Some(TelemetrySnapshot {
+        free_ram_mib:crate::optimizer::available(),
         context_used: context.map(|(_,used,_)| used),
         context_limit: context.map(|(_,_,limit)|limit),
         vram,

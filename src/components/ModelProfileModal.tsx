@@ -1,3 +1,4 @@
+import { Studio } from "./Studio"
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderSearch, Plus, Save, Trash2, X } from "lucide-react";
@@ -7,7 +8,7 @@ import { LaunchOptions } from "./LaunchOptions"
 import { parseHelp, current, restriction, type Option } from "../utils/launchOptions"
 
 interface ModelProfileModalProps {
-  initialTab:"Preset"|"Model"|"Launch options"|"Recovery"
+  initialTab:"Preset"|"Model"|"Launch options"|"Optimize"|"Recovery"
   lan:boolean
   modelId: string;model?:DiscoveredModel;running:boolean;initialPreset:string;
   onClose: () => void;
@@ -274,7 +275,7 @@ export function ModelProfileModal({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="segments">
-              {["Preset","Model","Launch options"].map(t=>
+              {["Preset","Model","Launch options","Optimize","Access","Notes"].map(t=>
                 <button key={t} disabled={locked} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}
             </div>
             {profile && <label className="tools">Editing
@@ -318,7 +319,7 @@ export function ModelProfileModal({
         ) : (
           <fieldset disabled={!!draft || saving} className="profile-fields">
             {profile.memory && <p className="profile-tip">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
-            {optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
+            {["Optimize","Access","Notes"].includes(tab)?<Studio key={tab+preview} tab={tab} id={modelId} p={profile} name={preview} change={p=>{setProfile(p);setFormError("")}} select={setPreview}/> : optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
               !options.length ? <p role="status">Reading options from your llama-server…</p> :
               <LaunchOptions key={preview} profile={profile} preset={preview} options={options} lan={lan} running={running}
                 change={p=>{setFormError("");setProfile(p)}}/> : tab==="Model" ? <>

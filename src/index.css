@@ -298,3 +298,12 @@ progress::-webkit-progress-value {background:var(--accent)}
 .recovery-notice>div {flex:1 1 270px}
 .recovery-notice strong {color:var(--warn);font-weight:600}
 .recovery-notice p {margin-top:4px;color:var(--secondary)}
+
+.studio {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;max-width:100%;font-size:13px;overflow-wrap:anywhere}
+.studio p,.studio pre {color:var(--secondary);font-size:12px;line-height:1.55;white-space:pre-wrap}
+.studio :is(button,input,textarea,select){max-width:100%;min-width:0}
+.studio textarea,.studio input:not([type=checkbox]){width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--well)}
+.studio summary {cursor:pointer;font-weight:600;padding:6px 0}
+.studio section,.studio details {display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.studio button {justify-self:start;white-space:normal}
+.plan-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
