@@ -138,6 +138,20 @@ To smoke test with no model or internet access, point `TEMP`, `TMP` and `TMPDIR`
 
 The Dashboard checks GitHub Releases and displays a banner for a newer version. **Release Notes** opens the project release when a valid link is available. Hover over the checksum prefix to see the full installer digest when provided. Dismissal is saved for that version. Download and run the installer yourself to upgrade.
 
+## Optional offline runtime checks on Windows
+
+From the repository root, use a standalone copy of a compatible llama-server runtime with its DLLs. Adjust the runtime path below. Both tests generate a tiny untrained GGUF and launch a temporary loopback CPU server. The results test integration only. They cannot measure Qwen quality or GPU performance.
+
+~~~powershell
+$env:AIAI_TEST_RUNTIME = (Resolve-Path '..\mcp-runtime\llama-server.exe').Path
+node tests/runtime-smoke.mjs src-tauri/target/release/aiai-launcher.exe $env:AIAI_TEST_RUNTIME
+cargo test --locked --manifest-path src-tauri/Cargo.toml --test lifecycle -- --ignored --nocapture --test-threads=1
+~~~
+
+The Node check verifies MCP discovery, notebook recall, access boundaries, generation and metrics. Append `--dialogs` for interactive Windows approvals. Decline the first sample read, then approve the directory listing and second read only for the printed temporary paths. The Dashboard picker requires a separate manual check. Append `--shell-check` to run a separate authenticated server with native shell access for one echo test. Neither flag is enabled by default.
+
+The Rust check runs the launcher server manager without the Dashboard, checks queued restart cancellation and application, and verifies that Balanced and Direct benchmark results persist separately.
+
 ## Build and test on Windows
 
 Use Node.js with npm, Rust with the MSVC toolchain, Visual Studio C++ Build Tools and WebView2. In debug builds, set `AIAI_ROOT` to an isolated directory before launching to avoid using an existing development install.

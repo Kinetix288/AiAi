@@ -2,6 +2,13 @@
 
 ## Current State & Resume Pointer
 
+### Installed preview and real runtime checks — 2026-12-22
+
+- **Current branch** is feat/searxng-mcp. The preview from c623be8 is installed. The previous pending-install instruction is obsolete. Both developer and E:\AiAI launcher copies passed check:pair for 0.3.0 Spark, 8,786,432 bytes, SHA-256 2FB13DFF04C5CE3CB430F05CD2E19A80A144C7C8A28529D7F7DFAFEDE2BAB1CF. Only tests and documentation changed since then. No rebuild or apply needed. Protected E:\AIAI\aiai-launcher.exe retained SHA-256 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1.
+- **Passed** offline real llama-server and launcher MCP with temporary data, authenticated shell echo in a separate process, notebook recall, folder tool registration and rejection of traversal and unshared indices, mock SearXNG and bridge HTTP checks. The Windows launcher manager loaded a generated CPU GGUF, blocked a benchmark with pending settings, retained edits after cancelling a queued restart for 11 seconds, applied them after re-queue, unloaded, and saved separate Balanced and Direct benchmark rows. These tests exercise plumbing only. No personal model, permissions or running server changed.
+- **Build checks** TypeScript, Vite and 17/17 Node tests passed. Rust unit tests 113/114. Windows denied mklink /J in both permitted temp locations before the junction assertion. The separate opt-in lifecycle test passed.
+- **Next** Run the unchanged junction test outside the sandbox. With the user present, check the Dashboard folder picker, run the README --dialogs exercise and verify live preset confirmation. Check displayed speed rankings on real Qwen hardware and verify real search citations after compaction. No main merge, installer build or tag.
+
 ### Spark and dashboard permissions · 2026-12-22
 
 - **Branch** feat/searxng-mcp, based on 3540518. No main merge, installer build, tag or public release. The protected E:\AIAI\aiai-launcher.exe SHA-256 stayed 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1.
