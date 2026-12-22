@@ -113,3 +113,16 @@ test("staging preserves both copies and install rejects stale or altered bytes",
     fs.rmdirSync(pending)
   }
 })
+
+test("stale embedded Windows icon cannot ship",async()=>{
+  const {verifyIcon}=await import("../scripts/paired-build.mjs")
+  const ico=Buffer.alloc(26)
+  ico.writeUInt16LE(1,2)
+  ico.writeUInt16LE(1,4)
+  ico.writeUInt32LE(4,14)
+  ico.writeUInt32LE(22,18)
+  ico.write("mark",22)
+  verifyIcon(Buffer.from("MZmark"),ico)
+  assert.throws(()=>verifyIcon(Buffer.from("MZold!"),ico),/stale/)
+  assert.throws(()=>verifyIcon(Buffer.from("MZmark"),ico.subarray(0,25)))
+})

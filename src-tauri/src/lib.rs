@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod memory;
 mod optimizer;
 pub mod access;
+mod shared_folders;
 #[tauri::command]
 fn profile_versions(mgr:State<'_,Arc<ServerManager>>,model_id:String)->Vec<(String,ModelConfig)>{
     mgr.revisions(&model_id)
@@ -424,7 +425,7 @@ pub fn run(
             dashboard_ready,
             memory::save_memory_plan,
             optimizer::optimize, profile_versions,queue_restart,saved_evidence,
-            access::notebook, access::test_endpoint, access::audit,
+            shared_folders::pick_shared_folder, access::notebook, access::test_endpoint, access::audit,
             memory::prompt_cache,
             mcp::get_searxng,
             mcp::set_searxng,

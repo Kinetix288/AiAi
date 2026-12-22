@@ -197,11 +197,27 @@ pub async fn registered_pc_tools(
         .unwrap_or(&data)
         .as_array()
         .ok_or("Unexpected server tools response")?;
-    Ok(list
-        .iter()
-        .filter(|t| t["type"] == "server")
+    Ok(pc_names(list))
+}
+
+fn pc_names(list:&[Value])->Vec<String>{
+    list.iter()
+        .filter(|t| t["type"]=="server" ||
+            (t["type"]=="mcp" && t["mcp_server"]=="aiai" &&
+             matches!(t["tool"].as_str(),Some("read_shared_text"|"list_shared_folder"|"list_workspace"|"workspace_tree"|"windows_version"))))
         .filter_map(|t| t["tool"].as_str().map(str::to_owned))
-        .collect())
+        .collect()
+}
+
+#[test]
+fn pc_names_include_shared_folders_but_exclude_remote_tools(){
+    let items=json!([
+        {"type":"server","tool":"exec_shell_command"},
+        {"type":"mcp","mcp_server":"aiai","tool":"read_shared_text"},
+        {"type":"mcp","mcp_server":"aiai","tool":"list_shared_folder"},
+        {"type":"mcp","mcp_server":"other","tool":"read_shared_text"},
+        {"type":"mcp","mcp_server":"aiai","tool":"remote_echo"}]);
+    assert_eq!(pc_names(items.as_array().unwrap()),["exec_shell_command","read_shared_text","list_shared_folder"]);
 }
 
 #[tauri::command]

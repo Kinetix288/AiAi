@@ -4,11 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { FolderSearch, Plus, Save, Trash2, X } from "lucide-react";
 import type { ModelProfileConfig } from "../types";
 
-import { LaunchOptions } from "./LaunchOptions"
+import { LaunchOptions, ToolPicker } from "./LaunchOptions"
 import { parseHelp, current, restriction, type Option } from "../utils/launchOptions"
 
 interface ModelProfileModalProps {
-  initialTab:"Preset"|"Model"|"Launch options"|"Optimize"|"Recovery"
+  initialTab:"Preset"|"Model"|"Launch options"|"Optimize"|"Folders & shell"|"Recovery"
   lan:boolean
   modelId: string;model?:DiscoveredModel;running:boolean;initialPreset:string;
   onClose: () => void;
@@ -26,7 +26,9 @@ export function ModelProfileModal({
 }: ModelProfileModalProps) {
   const reviewing=initialTab==="Recovery"
   const [tab,setTab]=useState<string>(reviewing?"Preset":initialTab)
-  const optionsOpen=tab==="Launch options"
+  const pc=tab==="Folders & shell"
+  const optionsOpen=tab==="Launch options"||pc
+  const showCommand=["Preset","Model","Launch options","Optimize"].includes(tab)
   const original=useRef("")
   const confirm=useRef<HTMLDialogElement>(null)
   const [decision,ask]=useState<"discard"|"restart"|"remove"|null>(null)
@@ -271,26 +273,27 @@ export function ModelProfileModal({
           <div className="flex items-center gap-3">
             <h2 className="font-semibold shrink-0">Model profile</h2>
             <span className="truncate text-[var(--secondary)]" title={modelId}>{model?.display_name || modelId}</span>
-            <button disabled={saving} onClick={requestClose} aria-label="Close modal" className="ml-auto p-2"><X size={16}/></button>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="segments">
-              {["Preset","Model","Launch options","Optimize","Access","Notes"].map(t=>
-                <button key={t} disabled={locked} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}
-            </div>
-            {profile && <label className="tools">Editing
+            {profile && <label className="tools preset-select">Preset
               <select disabled={locked} aria-label="Preview preset" value={preview}
                 onChange={e=>{setPreview(e.target.value);setFormError("")}}>
                 {profile.preset_order.map(k=><option key={k} value={k}>{k}</option>)}
               </select>
             </label>}
+            <button disabled={saving} onClick={requestClose} aria-label="Close modal" className="shrink-0 p-2"><X size={16}/></button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="segments profile-nav">
+              {["Preset","Folders & shell","Optimize","Modes & MCP","Notes","Model","Launch options"].map(t=>
+                <button key={t} disabled={locked} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}
+            </div>
+
           </div>
         </div>
 
         <div className="profile-scroll" key={tab}>
           {reviewing && <p className="profile-tip mb-3">Recovered settings · Save profile to keep these settings for future launches. Shared arguments and memory changes affect every preset. Cancel leaves your saved profile unchanged.</p>}
-          {profile&&<VramFitBar compact estimate={vramEst} onFitContext={locked ? undefined : handleFitContext}/>}
-          {profile&&<div className="tools">
+          {profile&&showCommand&&<VramFitBar compact estimate={vramEst} onFitContext={locked ? undefined : handleFitContext}/>}
+          {profile&&showCommand&&<div className="tools">
           <details ref={commandPanel} className="editor command-editor">
             <summary>Command preview · Edit startup command{draft ? " · Unsaved edits" : ""}</summary>
             <textarea aria-label="Command Preview" className="w-full font-mono text-xs mt-2" rows={4} spellCheck={false}
@@ -318,10 +321,11 @@ export function ModelProfileModal({
           </div>
         ) : (
           <fieldset disabled={!!draft || saving} className="profile-fields">
-            {profile.memory && <p className="profile-tip">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
-            {["Optimize","Access","Notes"].includes(tab)?<Studio key={tab+preview} tab={tab} id={modelId} p={profile} name={preview} change={p=>{setProfile(p);setFormError("")}} select={setPreview}/> : optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
+            {showCommand&&profile.memory && <p className="profile-tip">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
+            {pc?<ToolPicker key={preview} profile={profile} preset={preview} options={options} error={optionsError} lan={lan} running={running&&preview===initialPreset} change={p=>{setProfile(p);setFormError("")}}/>:
+              ["Optimize","Modes & MCP","Notes"].includes(tab)?<Studio key={tab+preview} tab={tab} id={modelId} p={profile} name={preview} change={p=>{setProfile(p);setFormError("")}} select={setPreview}/> : optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
               !options.length ? <p role="status">Reading options from your llama-server…</p> :
-              <LaunchOptions key={preview} profile={profile} preset={preview} options={options} lan={lan} running={running}
+              <LaunchOptions openAccess={()=>setTab("Folders & shell")} key={preview} profile={profile} preset={preview} options={options} lan={lan} running={running}
                 change={p=>{setFormError("");setProfile(p)}}/> : tab==="Model" ? <>
             <label className="flex flex-col gap-1.5">
               <span className="text-[12px] font-bold text-[var(--secondary)]">

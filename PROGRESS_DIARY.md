@@ -2,6 +2,16 @@
 
 ## Current State & Resume Pointer
 
+### Spark and dashboard permissions · 2026-12-22
+
+- **Branch** feat/searxng-mcp, based on 3540518. No main merge, installer build, tag or public release. The protected E:\AIAI\aiai-launcher.exe SHA-256 stayed 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1.
+- **Preview** 0.3.0, 8,786,432 bytes, SHA-256 2FB13DFF04C5CE3CB430F05CD2E19A80A144C7C8A28529D7F7DFAFEDE2BAB1CF. **Pending installation.** Windows denied writing to E:\AiAI launcher. Both installed copies stayed at DC9145AE8DCE63464EBF2E4CB1CF79AFB89E8AE407F28B6C8D57D49C8C133D56. With the apps closed run `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` from user PowerShell. This stage supersedes the earlier 796DA284 preview. Check npm.cmd run check:pair in the repo before repeating.
+- **Find access** Dashboard > Folders & shell opens the active preset directly. The header now holds the preset picker. Modes & MCP controls integrations. Long runtime lists are collapsed into searchable categories. The permissions panel hides unrelated command and VRAM controls. No personal permissions changed.
+- **Selected folders** Custom, Coding and Agent can expose up to eight folders via list_shared_folder and read_shared_text. Each listing or UTF-8 read up to 32 KiB requires a Windows prompt. Custom can preserve existing SearXNG. Unrestricted native file and shell switches are mutually exclusive with shared folders. Full shell in Custom is a session-wide grant for local clients. Save and launch or use Apply & Restart, then enable Server Tools in chat. Stop to revoke live access.
+- **Spark** Approved source in design/AiAi-Spark. Title bar, ICO and tray badge updated. The first release reused an old resource, so build.rs now tracks the ICO and the paired script checks all six embedded payloads. Verified final executable and compiled loopback bridge, including rejected traversal, unshared index and disabled tools.
+- **Verification** TypeScript, Vite, 17 Node tests passed. Rust 113/114 passed, including scoped text reads, size limits and PC tool reporting. Windows sandbox denied the existing mklink /J test fixture. Keep that test and rerun outside this sandbox. Mock dashboard checked at 1340x860 and 820x700. At 820x700 the shell control was verified visible at 100%, 110% and 125% zoom after layout adjustment.
+- **Next** Validate native picker and Windows prompts in an isolated real llama session. No live model or user files were used to exercise permissions. See README for the full setup.
+
 ### 0.3.0 preview, 2026-12-22
 
 - **Branch** Kinetix288/AiAi feat/searxng-mcp, based on 71c8904. Previous recovery build installed and verified on both paths before this work. No main merge, installer, tag or public release. See README for mode and permission details.

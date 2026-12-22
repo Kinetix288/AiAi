@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  LayoutDashboard, Layers, Settings2, ScrollText, Activity,
+  ShieldCheck, LayoutDashboard, Layers, Settings2, ScrollText, Activity,
   AlertTriangle,
   ArrowRight,
   Bug,
@@ -105,7 +105,7 @@ export default function App() {
   );
 
   // Phase 3 states
-  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options"|"Optimize"|"Recovery">("Preset")
+  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options"|"Optimize"|"Folders & shell"|"Recovery">("Preset")
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [idleInput, setIdleInput] = useState("25");
@@ -752,6 +752,8 @@ export default function App() {
                 </div>
 
                 <div className="launch-actions">
+                  <button className="link-action pc-entry" disabled={!snap.active_model_id||!!busyAction||snap.rocm_updating}
+                    onClick={()=>{setProfileTab("Folders & shell");setEditingModelId(snap.active_model_id)}}><ShieldCheck size={16}/>Folders &amp; shell</button>
                   <button className="link-action" disabled={!snap.active_model_id||!!busyAction}
                     onClick={()=>{setProfileTab("Optimize");setEditingModelId(snap.active_model_id)}}>Optimize</button>
                   <button type="button" className="link-action"

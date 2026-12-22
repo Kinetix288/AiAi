@@ -194,7 +194,7 @@ export interface HfImportProgress {
   message: string;
 }
 
-export type Access={mode:string,workspace:boolean,notes:boolean,url:string,tools:string[]}
+export type Access={mode:string,folders?:string[],workspace:boolean,notes:boolean,url:string,tools:string[]}
 export interface PresetProfileConfig {
   access?:Access
   args: string[];

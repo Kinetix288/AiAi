@@ -56,6 +56,7 @@ function checkProfileLayout(dialog) {
           metadata:{currentWindow:{label:"dashboard"},currentWebview:{label:"dashboard"}},
           transformCallback:()=>1, unregisterCallback(){},
           invoke:async (cmd, args) => {
+            if (cmd==="pick_shared_folder") return "D:/My Documents/Example";
             if (cmd==="pick_gguf_file") return window.pickPath || null;
             if (cmd==="local_model") {
               window.linked = args;
@@ -115,9 +116,14 @@ function checkProfileLayout(dialog) {
             assert.equal(await page.evaluate(()=>window.restarts),0);
             await page.evaluate(()=>{window.savedProfile=undefined});
           }
-          await page.getByRole("button",{name:"Launch options",exact:true}).click();
+          await page.getByRole("button",{name:"Folders & shell",exact:true}).click();
           const shell = page.getByRole("checkbox",{name:"Run commands on this PC"});
           assert.equal(await shell.isChecked(),false);
+          await page.getByRole("button",{name:"Add folder",exact:true}).click();
+          await page.getByText("D:/My Documents/Example",{exact:true}).waitFor();
+          assert.equal(await shell.isDisabled(),true);
+          await page.getByRole("button",{name:"Remove",exact:true}).click();
+          assert.equal(await shell.isEnabled(),true);
           await shell.check();
           await page.getByRole("button",{name:"Save profile"}).click();
           await page.waitForFunction(()=>window.savedProfile?.presets?.balanced?.args.includes("exec_shell_command"));

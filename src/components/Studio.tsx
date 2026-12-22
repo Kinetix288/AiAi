@@ -81,18 +81,19 @@ export function Studio({p,id,name,change,select,tab}:Props){
         <button onClick={()=>run(async()=>{edit({args:importSampling(current.args,sample)});message("Imported into draft.")})}>Apply JSON</button>
       </details>
       <details><summary>Previous profiles · {history.length}</summary><p>Last 12 saves across models this session. Restoring replaces this draft, including access settings. Review before saving.</p>
-        {history.map(([date,old],i)=><button key={i} onClick={()=>{select(old.presets[name]?name:old.preset_order[0]);change(old);message("Previous profile in draft. Review Access before saving.")}}>{date} · {old.display_name}</button>)}
+        {history.map(([date,old],i)=><button key={i} onClick={()=>{select(old.presets[name]?name:old.preset_order[0]);change(old);message("Previous profile in draft. Review Folders & shell before saving.")}}>{date} · {old.display_name}</button>)}
       </details>
-    </>:tab==="Access"?<>
+    </>:tab==="Modes & MCP"?<>
       <h3>Operating mode</h3>
-      <select disabled={busy} aria-label="Operating mode" value={access.mode} onChange={e=>{discovered([]);allow({...empty,mode:e.target.value})}}>
-        {Object.keys(modes).map(k=><option key={k} value={k}>{k||"Custom"}</option>)}
+      <select disabled={busy} aria-label="Operating mode" value={access.mode} onChange={e=>{discovered([]);allow({...empty,mode:e.target.value,folders:access.folders})}}>
+        {Object.keys(modes).map(k=><option disabled={!!access.folders?.length&&!["","Coding","Agent"].includes(k)} key={k} value={k}>{k||"Custom"}</option>)}
       </select>
+      {!!access.folders?.length&&<p>Remove shared folders to unlock other modes.</p>}
       <p>{modes[access.mode]} {access.mode&&"Disable LAN, raw PC tools and custom MCP flags before launch."}</p>
       {local&&<>
         <label><input type="checkbox" checked={access.notes} onChange={e=>allow({notes:e.target.checked})}/> Allow this model to search saved notes</label>
         <label><input type="checkbox" checked={access.workspace} onChange={e=>allow({workspace:e.target.checked})}/> Ask for each workspace listing or Windows version command</label>
-        <p>Local clients may call enabled tools. Listing reveals names only. For unrestricted shell use Custom and review the session warning.</p>
+        <p>Local clients may call enabled tools. Listing reveals names only. For selected folders or unrestricted shell, open Folders &amp; shell.</p>
         <details><summary>Command decisions</summary><button onClick={()=>run(async()=>audit(await invoke("audit")))}>Refresh</button><pre>{log}</pre></details>
       </>}
       {access.mode==="Agent"&&<>
@@ -114,7 +115,7 @@ export function Studio({p,id,name,change,select,tab}:Props){
       </>}
     </>:<>
       <h3>Model notebook</h3>
-      <p>Paste a conversation summary or append plain text. Saved locally outside the profile. Enable retrieval in Coding or Agent. Save notes before switching tabs. Save a blank notebook to delete it.</p>
+      <p>Paste a conversation summary or append plain text. Saved locally outside the profile. Enable retrieval in Modes & MCP under Coding or Agent. Save notes before switching tabs. Save a blank notebook to delete it.</p>
       <textarea rows={7} disabled={!ready||busy} value={text} onChange={e=>write(e.target.value)}/>
       <input type="file" disabled={!ready||busy} accept=".md,.txt" onChange={e=>{const f=e.target.files?.[0];if(f)run(async()=>{
         if(f.size>262144||!/\.(txt|md)$/i.test(f.name))throw Error("Choose a text file up to 256 KiB.")

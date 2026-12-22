@@ -1,9 +1,12 @@
+import {FolderPlus,Terminal,FolderOpen,ShieldCheck} from "lucide-react"
 import {invoke} from "@tauri-apps/api/core"
 import {useMemo,useState} from "react"
 import type {ModelProfileConfig} from "../types"
 import {availableTools,current,defaultValue,restriction,selectedTools,updateOption,type Option} from "../utils/launchOptions"
 
 const toolLabels:Record<string,string>={
+  list_shared_folder:"List shared folders",read_shared_text:"Read shared text files",
+  list_workspace:"List workspace",workspace_tree:"List workspace directories",windows_version:"Check Windows version",
   exec_shell_command:"Run commands on this PC",read_file:"Read files",write_file:"Write files",
   edit_file:"Edit files",file_glob_search:"Find files by name",grep_search:"Search file contents",get_info:"Get system information"
 }
@@ -27,7 +30,25 @@ type Props={
   change:(profile:ModelProfileConfig)=>void
 }
 
-function ToolPicker({profile,preset,options,lan,running,change}:Props) {
+export function ToolPicker({profile,preset,options,lan,running,change,error}:Props & {error:string}) {
+  const item=profile.presets[preset]
+  const access=item.access??{mode:"",url:"",notes:false,workspace:false,tools:[],folders:[]}
+  const folders=access.folders??[]
+  const folderMode=["","Coding","Agent"].includes(access.mode)
+  const [issue,report]=useState("")
+  const [picking,setPicking]=useState(false)
+  function share(paths:string[]){
+    change({...profile,presets:{...profile.presets,[preset]:{...item,access:{...access,folders:paths}}}})
+  }
+  async function pick(){
+    setPicking(true);report("")
+    try{
+      const path=await invoke<string|null>("pick_shared_folder")
+      if(!path)return
+      if(folders.some(f=>f.toLowerCase()===path.toLowerCase()))return report("Already shared.")
+      share([...folders,path])
+    }catch(e){report(String(e))}finally{setPicking(false)}
+  }
   const [registered,setRegistered]=useState("")
   const [checking,setChecking]=useState(false)
   async function checkServer() {
@@ -42,10 +63,12 @@ function ToolPicker({profile,preset,options,lan,running,change}:Props) {
   const tools=options.find(o=>o.flag==="--tools")
   const runtime=options.find(o=>o.flag==="--tools-runtime")
   const remote=runtime && current(profile,preset,runtime)
-  if(!tools || !available.length) return <p>Built-in tools are unavailable in this runtime.</p>
-  const active=current(profile,preset,tools)
+  const toolFlag=tools??{flag:"--tools",names:["--tools"],value:"list",category:"",choices:[],description:""}
+  const active=current(profile,preset,toolFlag)
   const chosen=selectedTools(active?.value??"",available)
   const shell="exec_shell_command"
+  const shared=!!active&&active.layer!==1
+  const blocked=lan||!!access.mode||folders.length>0||picking
   function toggle(tool:string,enabled:boolean){
     if (!tools) return
     const list=enabled?[...chosen,tool]:chosen.filter(t=>t!==tool)
@@ -54,31 +77,50 @@ function ToolPicker({profile,preset,options,lan,running,change}:Props) {
   function check(tool:string) {
     const checked=chosen.includes(tool)
     return <label key={tool} title={tool}>
-      <input type="checkbox" checked={checked} disabled={lan&&!checked}
+      <input type="checkbox" checked={checked} disabled={picking||(blocked&&!checked)}
         onChange={event=>toggle(tool,event.target.checked)}/>
-      {tool===shell&&remote?"Run commands in configured tools runtime":toolLabels[tool]??tool}
+      <span>{tool===shell&&remote?"Run commands in configured tools runtime":toolLabels[tool]??tool}</span>
     </label>
   }
-  return <section className="pc-tools">
-    <div className="flex items-center justify-between gap-2">
-      <strong>PC tools <code>--tools</code></strong>
-      <small>{active && active.layer!==1?"Shared across presets":preset} · {chosen.length} selected</small>
+  return <div className="tools pc-access">
+    <div className="access-intro"><div><h3>Folders &amp; shell</h3>
+      <p>Choose what <strong>{preset}</strong> can use after launch.</p></div>
+      <span>{access.mode||"Custom"} · {active?"PC tools":folders.length?folders.length+" shared":"No folders or shell"}</span>
     </div>
-    {available.includes(shell)&&<div className="shell-choice">{check(shell)}</div>}
-    {lan && <p role="alert">Switch off LAN mode before enabling PC tools.</p>}
-    {remote && <p>A separate tool runtime is set. Clear Tools runtime for local commands.</p>}
-    <p>Shell access lets local clients run commands with your Windows permissions. This can change or delete files. Only enable it for trusted sessions.</p>
-    {chosen.includes(shell)&&<p className="option-hint">The launch prompt grants access for the entire session. Avoid untrusted chats, websites and documents.</p>}
-    <details className="other-tools">
-      <summary>File and system tools</summary>
-      <div>{available.filter(t=>t!==shell).map(check)}</div>
-    </details>
-    {running && !lan && <div className="row">
-      <button disabled={checking} onClick={checkServer}>{checking?"Checking…":"Check running tools"}</button>
-      {registered && <small role="status">{registered}</small>}
+    {lan&&<p role="alert">Turn off LAN mode in Preferences to enable local access.</p>}
+    {access.mode&&<div className="access-notice">
+      <p>{access.mode} mode {folderMode?"allows shared folders only here":"disables these controls"}. Shell requires Custom. Switching clears this preset’s managed MCP and notebook selections in the draft.</p>
+      <button disabled={picking} onClick={()=>change({...profile,presets:{...profile.presets,[preset]:{...item,access:{mode:"",notes:false,workspace:false,url:"",tools:[],folders}}}})}>Switch to Custom</button>
     </div>}
-    {chosen.length>0&&<p role="status">Save and restart, then approve the Windows prompt. In Chat, enable Server Tools and review each tool call. Use a tool-capable model and template. Stop the server to revoke current access.</p>}
-  </section>
+    <section className="access-card">
+      <div className="access-title"><FolderOpen size={18}/><h3>Shared folders</h3><span>Read only</span></div>
+      <p>Approve each listing or text read in Windows. Includes subfolders. UTF-8 files up to 32 KiB.</p>
+      {folders.map((path,i)=><div className="access-path" key={path}><code>{path}</code><button disabled={picking} onClick={()=>share(folders.filter((_,n)=>n!==i))}>Remove</button></div>)}
+      {active?<p className="option-hint">Turn off unrestricted tools below to limit access to selected folders.</p>:
+      <button className="add-share" disabled={!folderMode||lan||picking||folders.length>=8} onClick={pick}><FolderPlus size={16}/>{picking?"Choosing…":"Add folder"}</button>}
+      {issue&&<p role="alert">{issue}</p>}
+    </section>
+    <section className="access-card">
+      <div className="access-title"><Terminal size={18}/><h3>Shell access</h3><span>Session-wide</span></div>
+      {error?<p role="alert">{error}</p>:!options.length?<p>Checking installed tools…</p>:
+        available.includes(shell)?<div className="shell-choice">{check(shell)}</div>:<p>This runtime does not advertise shell access.</p>}
+      <p>Shell can read, change or delete files anywhere your Windows account can. Local clients can run commands after one approval at launch.</p>
+      {folders.length>0&&<p className="option-hint">Remove shared folders first. Shell and unrestricted file tools bypass folder limits.</p>}
+      {remote&&<p role="alert">A tools runtime is configured. Clear Tools runtime in Launch options for local execution.</p>}
+      {shared&&<p role="alert">Your existing tool flag is shared. Changes here affect multiple presets.</p>}
+      {available.length>1&&<details className="other-tools" open={chosen.some(t=>t!==shell)||undefined}>
+        <summary>Unrestricted file and system tools</summary>
+        <div>{available.filter(t=>t!==shell).map(check)}</div>
+      </details>}
+      {active&&<button disabled={picking} onClick={()=>change(updateOption(profile,preset,toolFlag,null))}>Remove PC tools including shared flags</button>}
+    </section>
+    <div className="access-guide"><ShieldCheck size={17}/><div>
+      <strong>{running?"Apply & Restart to change the current session":"Save profile and launch the model"}</strong>
+      <p>Approve Windows prompts, then enable Server Tools in Chat. Stop the server to revoke live access immediately.</p>
+      {running&&!lan&&<button disabled={checking} onClick={checkServer}>{checking?"Checking…":"Check running tools"}</button>}
+      {registered&&<p role="status">{registered}</p>}
+    </div></div>
+  </div>
 }
 
 function OptionRow({profile,preset,opt,change}:Props & {opt:Option}) {
@@ -117,7 +159,7 @@ function OptionRow({profile,preset,opt,change}:Props & {opt:Option}) {
   </div>
 }
 
-export function LaunchOptions(props:Props) {
+export function LaunchOptions(props:Props & {openAccess:()=>void}) {
   const [query,setQuery]=useState("")
   const [group,setGroup]=useState("All")
   const [only,setOnly]=useState(false)
@@ -128,7 +170,7 @@ export function LaunchOptions(props:Props) {
     (!only||current(profile,preset,opt)) &&
     [label(opt.flag),...opt.names,opt.description].join(" ").toLowerCase().includes(filter))
   return <div className="tools launch-options">
-    <ToolPicker {...props}/>
+    <button className="open-access" onClick={props.openAccess}>Folders &amp; shell →</button>
     <div className="option-filter">
       <input aria-label="Search launch options" placeholder="Search settings or flags" value={query} onChange={e=>setQuery(e.target.value)}/>
       <select aria-label="Option category" value={group} onChange={e=>setGroup(e.target.value)}>
@@ -137,7 +179,14 @@ export function LaunchOptions(props:Props) {
       <label><input type="checkbox" checked={only} onChange={e=>setOnly(e.target.checked)}/> Configured only</label>
     </div>
     <small>{shown.length} settings · Unchecked uses the runtime default or inherited value.</small>
-    {shown.map(opt=><OptionRow {...props} opt={opt} key={opt.flag}/>)}
+    {groups.slice(1).map(category=>{
+      const list=shown.filter(o=>o.category===category)
+      if(!list.length)return null
+      return <details className="catalog-group" key={category+filter+group+only} open={!!filter||group!=="All"||only||undefined}>
+        <summary>{category} <small>{list.length} options</small></summary>
+        {list.map(opt=><OptionRow {...props} opt={opt} key={opt.flag}/>)}
+      </details>
+    })}
     {!shown.length&&<p>No matching settings. Try another category or clear the search.</p>}
   </div>
 }

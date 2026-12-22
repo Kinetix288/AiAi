@@ -37,6 +37,21 @@ function inputs(repo) {
   return sum.digest("hex")
 }
 
+// A cached Windows resource can outlive the source ICO. Check each image payload
+// before staging or applying, even when the Rust build reports success.
+export function verifyIcon(binary, icon) {
+  const count = icon.readUInt16LE(4)
+  if (!count || icon.readUInt32LE(0)!==65536 || icon.length<6+16*count)
+    throw Error("Invalid launcher ICO header.")
+  for (let i=0;i<count;i++) {
+    const entry = 6+16*i
+    const start = icon.readUInt32LE(entry+12)
+    const length = icon.readUInt32LE(entry+8)
+    if (!length || start+length>icon.length || !binary.includes(icon.subarray(start,start+length)))
+      throw Error("Launcher has a stale or missing "+(icon[entry]||256)+"px Windows icon.")
+  }
+}
+
 function describe(dev, version, source) {
   const file = path.join(dev,exe)
   return JSON.stringify({version, sourceSha256:source, executable:exe,
@@ -171,8 +186,12 @@ function main() {
   let fd
   try {
     fd = fs.openSync(lock,"wx")
+    const ico=fs.readFileSync(path.join(repo,"src-tauri/icons/icon.ico"))
+    const verifyWindowsIcon=dir=>verifyIcon(fs.readFileSync(path.join(dir,exe)),ico)
+    if (mode==="apply") verifyWindowsIcon(pending)
+    if (mode==="check") verifyWindowsIcon(dev)
     const info = pairedUpdate(dev,user,version,()=>inputs(repo),
-      mode==="build" || mode==="stage" ? compile : null,
+      mode==="build" || mode==="stage" ? ()=>{compile();verifyWindowsIcon(dev)} : null,
       mode==="apply" || mode==="stage" ? pending : null)
     if (mode==="stage") {
       console.log("Verified staged update. Both installed copies remain unchanged.\n"+info)

@@ -28,19 +28,23 @@ const root=mkdtempSync(join(tmpdir(),"aiai-bridge-"))
 try{
   const path=join(root,"notebook-"+createHash("sha256").update("fixture").digest("hex")+".txt")
   writeFileSync(path,"My local fixture")
-  const access={mode:"Agent",notes:true,url:"http://127.0.0.1:"+server.address().port+"/mcp",tools:["allowed"]}
+  const access={mode:"Agent",folders:[root],notes:true,url:"http://127.0.0.1:"+server.address().port+"/mcp",tools:["allowed"]}
   const proc=spawn(exe,["--aiai-bridge"],{windowsHide:true,cwd:root,timeout:25000,
     env:{...process.env,AIAI_ACCESS:JSON.stringify(access),AIAI_ROOT:root,AIAI_MODEL:"fixture"}})
   let output=""
   proc.stdout.on("data",b=>output+=b)
   const requests=[["initialize",{protocolVersion:"2025-03-26"}],["tools/list",{}],
+    ["tools/call",{name:"read_shared_text",arguments:{folder:1,path:"../blocked.txt"}}],
+    ["tools/call",{name:"list_shared_folder",arguments:{folder:2,path:""}}],
     ...["find_notes","remote_allowed","remote_disabled","windows_version"].map(name=>["tools/call",{name,arguments:{query:"fixture"}}])]
   proc.stdin.end(requests.map(([method,params],id)=>JSON.stringify({id,method,params,jsonrpc:"2.0"})+"\n").join(""))
   const [code]=await once(proc,"close")
   assert.equal(code,0)
   const results=output.trim().split(/\r?\n/).map(x=>JSON.parse(x).result)
   assert.equal(results[0].protocolVersion,"2025-03-26")
-  assert.deepEqual(results[1].tools.map(t=>t.name),["find_notes","remote_allowed"])
+  assert.deepEqual(results[1].tools.map(t=>t.name),["find_notes","list_shared_folder","read_shared_text","remote_allowed"])
+  assert.ok(results[2].isError&&results[3].isError)
+  results.splice(2,2)
   assert.match(results[2].content[0].text,/My local fixture/)
   assert.equal(results[3].content[0].text,"allowed")
   assert.ok(results[4].isError&&results[5].isError)
