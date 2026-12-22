@@ -2,6 +2,14 @@
 
 ## Current State & Resume Pointer
 
+### Windows verification and Qwen measurements - 2026-12-22
+
+- **Branch** feat/searxng-mcp. Tests and documentation only. Both installed 0.3.0 Spark copies verified at SHA-256 2FB13DFF04C5CE3CB430F05CD2E19A80A144C7C8A28529D7F7DFAFEDE2BAB1CF. Protected executable unchanged at 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1. No personal settings changed.
+- **Native checks** Passed Windows folder selection through the native command without the Dashboard, real llama MCP rejection of a denied read, separate approval for listing and sample read. Choosing No kept Balanced ready. Choosing Yes switched to Direct, completed the restart and recorded its benchmark. README describes the optional tests. 17 Node tests passed.
+- **Qwen** RX 7900 XT, Qwen4 35B A3B IQ3_XXS, 32768 context, q8_0 K and f16 V. In an isolated offline runner, median generation after warm-up over three identical 128-token greedy number-list runs was 94.02 tok/s baseline, 141.76 with draft-mtp (2 tokens), 148.35 with draft-mtp and --no-reasoning-preserve. Highly predictable workload, not general chat speeds or a Dashboard ranking. Flash Attention fell back to disabled in these runs. Retain f16 V. No tools or shell in the GPU tests.
+- **Compaction** Qwen retained URL, exact quote and evidence ID across summary and fresh response with 835 and 25,085 input tokens. It distinguished 47 installed from 92 proposed and flagged an unsupported second branch. A separate 21,847-token replay of an ESA Hera press excerpt retained all three fields and flagged an unsupported second launch. The evidence ID for this replay was synthetic. No browser auto-trigger or live SearXNG claim.
+- **Next** The Windows sandbox blocked the configured LAN search endpoint. Test live search through the user's chat and confirm source links after automatic compaction. Check the displayed ranking against real Dashboard benchmarks. The prior mklink /J fixture still needs an unrestricted Windows test run. No merge, installer or tag.
+
 ### Installed preview and real runtime checks — 2026-12-22
 
 - **Current branch** is feat/searxng-mcp. The preview from c623be8 is installed. The previous pending-install instruction is obsolete. Both developer and E:\AiAI launcher copies passed check:pair for 0.3.0 Spark, 8,786,432 bytes, SHA-256 2FB13DFF04C5CE3CB430F05CD2E19A80A144C7C8A28529D7F7DFAFEDE2BAB1CF. Only tests and documentation changed since then. No rebuild or apply needed. Protected E:\AIAI\aiai-launcher.exe retained SHA-256 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1.

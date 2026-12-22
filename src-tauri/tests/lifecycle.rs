@@ -4,6 +4,12 @@ use aiai_launcher_lib::{
 };
 use std::{env, fs, net::TcpListener, process::Command, sync::Arc, time::Duration};
 
+// Exercise the private command directly without exporting it from the application.
+use aiai_launcher_lib::{paths, window};
+#[path = "../src/shared_folders.rs"]
+#[allow(dead_code)]
+mod shared_folders;
+
 async fn ready(m: &ServerManager, app: &tauri::AppHandle) {
     for _ in 0..100 {
         let s = m.snapshot(app);
@@ -19,6 +25,8 @@ async fn ready(m: &ServerManager, app: &tauri::AppHandle) {
 #[test]
 #[ignore = "Requires AIAI_TEST_RUNTIME pointing to a standalone llama-server and Node"]
 fn lifecycle() {
+    let mode = env::var("AIAI_TEST_DIALOGS").unwrap_or_default();
+    let dialogs = matches!(mode.as_str(), "1" | "presets");
     let exe = env::var("AIAI_TEST_RUNTIME").unwrap();
     assert!(std::path::Path::new(&exe).is_absolute());
     let root = env::temp_dir().join(format!("AiAi lifecycle {}", std::process::id()));
@@ -83,6 +91,12 @@ fn lifecycle() {
     for p in profile.presets.values_mut() {
         p.args.clear()
     }
+    if dialogs {
+        profile.presets.insert(
+            "Cancel test - click NO".into(),
+            profile.presets["direct"].clone(),
+        );
+    }
     let mut edited = profile.clone();
     edited.base_args.extend(["--temp".into(), "0.1".into()]);
     cfg.save_atomic(&paths.config_path).unwrap();
@@ -95,6 +109,15 @@ fn lifecycle() {
     let history = paths.benchmarks_path.clone();
     let m = Arc::new(ServerManager::new(paths, cfg));
     tauri::async_runtime::block_on(async {
+        if mode == "1" {
+            println!("Select a temporary folder. Only the path is validated.");
+            let dir = shared_folders::pick_shared_folder(h.clone())
+                .await
+                .unwrap()
+                .expect("Picker cancelled");
+            shared_folders::validate(&[dir]).unwrap();
+            println!("PASS native folder picker");
+        }
         m.start_server(h.clone(), false, false).await.unwrap();
         ready(&m, h).await;
         let result = m.run_speed_test(h.clone()).await.unwrap();
@@ -110,10 +133,23 @@ fn lifecycle() {
         assert!(s.pending_settings && !s.restart_queued && s.status == ServerStateKind::Ready);
         m.queue_restart(h, true).unwrap();
         ready(&m, h).await;
-        m.unload_with_note(h, None).await;
-        assert_eq!(m.snapshot(h).status, ServerStateKind::Sleeping);
-        m.switch_preset(h.clone(), "direct".into()).await.unwrap();
-        m.start_server(h.clone(), false, false).await.unwrap();
+        if dialogs {
+            println!("Choose No to keep Balanced");
+            m.switch_preset(h.clone(), "Cancel test - click NO".into())
+                .await
+                .unwrap();
+            let state = m.snapshot(h);
+            assert_eq!(state.active_preset, "balanced");
+            assert_eq!(state.status, ServerStateKind::Ready);
+            println!("PASS cancellation. Choose Yes to apply Direct.");
+            m.switch_preset(h.clone(), "direct".into()).await.unwrap();
+            assert_eq!(m.snapshot(h).active_preset, "direct");
+        } else {
+            m.unload_with_note(h, None).await;
+            assert_eq!(m.snapshot(h).status, ServerStateKind::Sleeping);
+            m.switch_preset(h.clone(), "direct".into()).await.unwrap();
+            m.start_server(h.clone(), false, false).await.unwrap();
+        }
         ready(&m, h).await;
         let direct = m.run_speed_test(h.clone()).await.unwrap();
         m.unload_with_note(h, None).await;

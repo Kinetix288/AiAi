@@ -148,9 +148,11 @@ node tests/runtime-smoke.mjs src-tauri/target/release/aiai-launcher.exe $env:AIA
 cargo test --locked --manifest-path src-tauri/Cargo.toml --test lifecycle -- --ignored --nocapture --test-threads=1
 ~~~
 
-The Node check verifies MCP discovery, notebook recall, access boundaries, generation and metrics. Append `--dialogs` for interactive Windows approvals. Decline the first sample read, then approve the directory listing and second read only for the printed temporary paths. The Dashboard picker requires a separate manual check. Append `--shell-check` to run a separate authenticated server with native shell access for one echo test. Neither flag is enabled by default.
+The Node check verifies MCP discovery, notebook recall, access boundaries, generation and metrics. Append `--dialogs` for interactive Windows approvals. Decline the read of `CLICK-NO.txt`, then approve the listing and the read of `CLICK-YES.txt` only for the printed temporary paths. This test uses temporary folders and does not change your preset. Append `--shell-check` to run a separate authenticated server with native shell access for one echo test. Neither flag is enabled by default.
 
 The Rust check runs the launcher server manager without the Dashboard, checks queued restart cancellation and application, and verifies that Balanced and Direct benchmark results persist separately.
+
+For an interactive check, set `$env:AIAI_TEST_DIALOGS = '1'` before the lifecycle command. Select a temporary local folder in the native picker. The test validates the path without saving a share. Choose **No** for the Cancel test preset and **Yes** for Direct. Set the variable to `presets` to skip the picker. This exercises the native commands without the Dashboard window. Use `Remove-Item Env:AIAI_TEST_DIALOGS` afterward to return to unattended testing.
 
 ## Build and test on Windows
 
