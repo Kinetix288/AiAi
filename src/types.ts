@@ -15,6 +15,7 @@ export interface CrashInfo {
 }
 
 export interface DiscoveredModel {
+  external: boolean;
   mmproj:string|null; pinned:boolean; note:string;
   id: string;
   display_name: string;
@@ -89,6 +90,9 @@ export interface DxgiVramInfo {
 }
 
 export interface TelemetrySnapshot {
+  free_ram_mib?:number
+  context_used: number | null;
+  context_limit: number | null;
   vram: DxgiVramInfo | null;
   prompt_tps: number | null;
   predicted_tps: number | null;
@@ -129,6 +133,7 @@ export interface VramEstimate {
   weights_mb: number;
   mmproj_mb: number;
   kv_cache_mb: number;
+  ram_kv_mb?: number;
   overhead_mb: number;
   total_mb: number;
   ceiling_mb: number;
@@ -189,12 +194,23 @@ export interface HfImportProgress {
   message: string;
 }
 
+export type Access={mode:string,folders?:string[],workspace:boolean,notes:boolean,url:string,tools:string[]}
 export interface PresetProfileConfig {
+  access?:Access
   args: string[];
   lora_path: string;
 }
 
+export interface MemoryPlan {
+  context: number;
+  ram_kv: boolean;
+  ram_mib: number;
+  disk_gib: number;
+  remember_sources: boolean;
+}
+
 export interface ModelProfileConfig {
+  memory?: MemoryPlan;
   preset_order: string[];
   pinned:boolean; note:string;
   display_name: string;
@@ -247,6 +263,8 @@ export interface ClearCacheResult {
 }
 
 export interface ServerSnapshot {
+  pending_settings:boolean
+  restart_queued:boolean
   status: ServerStateKind;
   active_model_id: string;
   active_model_name: string;
@@ -278,4 +296,5 @@ export interface ServerSnapshot {
   active_log_out: string | null;
   active_log_err: string | null;
   last_status_note: string | null;
+  recovered: boolean;
 }

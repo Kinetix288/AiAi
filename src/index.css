@@ -63,11 +63,6 @@ button[role=switch],button[role=switch] span {border-radius:99px}
 .action,.link-action,.endpoint,.endpoint button,.disclosure>summary {display:flex;align-items:center;gap:9px}
 .titlebar {grid-column:1/-1;background:var(--well);padding:0 12px 0 22px;border-bottom:1px solid var(--line);user-select:none}
 .brand {font-weight:650;font-size:17px;letter-spacing:-.4px;height:100%}
-.brand-mark {display:flex;align-items:center;gap:3px;pointer-events:none}
-.brand-mark i {width:3px;height:10px;border-radius:4px;background:var(--accent)}
-.brand-mark i:nth-child(2){height:21px}
-.brand-mark i:nth-child(3){height:15px}
-.brand-mark i:last-child{height:7px}
 .drag-space {height:100%;flex:1}
 .status {color:var(--secondary);font-size:13px;padding:0 16px;border-right:1px solid var(--line)}
 .status i {width:7px;height:7px;background:var(--muted);border-radius:50%}
@@ -149,6 +144,9 @@ progress::-webkit-progress-value {background:var(--accent)}
 .tools button,.tools input:not([type=checkbox],[type=range],[type=color]),.tools textarea,.tools select {
   background:var(--well);border:1px solid var(--line);padding:7px 11px;min-width:0;max-width:100%
 }
+.command-editor textarea {display:block;resize:vertical;min-height:4rem;line-height:1.45}
+.command-editor textarea:focus {outline:1px solid var(--accent)}
+.command-editor [role=alert] {color:var(--danger,#f39d90);overflow-wrap:anywhere}
 .tools input[type=number] {width:96px}
 .tools button:hover,.tools input:focus {border-color:var(--edge)}
 .tools .slider {display:grid;grid-template-columns:125px 1fr 60px;gap:12px;margin:8px 0}
@@ -178,8 +176,42 @@ progress::-webkit-progress-value {background:var(--accent)}
 .search-fields>input:first-child {flex-grow:3}
 [aria-label="Commands"] {width:min(540px,92cqw);padding:14px}
 [aria-label="Commands"] button {background:transparent;border:0}
-[aria-label="Model profile"]>div {max-width:min(880px,100%);overflow-wrap:anywhere}
-[aria-label="Model profile"] .overflow-y-auto {min-height:0}
+/* Keep the native fieldset in normal flow. Only the middle grid track scrolls. */
+.profile-dialog {
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;
+  width:min(880px,100%);height:100%;min-height:0;overflow-wrap:anywhere
+}
+.profile-scroll {min-height:0;overflow:auto;padding:16px 22px 22px;scrollbar-gutter:stable}
+.profile-scroll .tools select {margin-block:8px;max-width:100%}
+.profile-scroll .tools>.editor {margin-bottom:10px}
+.profile-head,.profile-footer {padding:10px 22px 14px;background:var(--well)}
+.profile-head {border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.profile-head select {margin-left:10px;width:clamp(115px,20vw,210px)}
+.profile-dialog h3,.profile-confirm h3 {font-weight:600;color:var(--ink);font-size:15px}
+.profile-scroll>.fit-panel {margin-bottom:14px}
+.profile-fields,.preset-pane {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;font-size:13px}
+.profile-fields {padding:0;margin:14px 0 0;border:0}
+.profile-tip {font-size:12px;color:var(--secondary);line-height:1.55}
+.profile-footer {display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding-block:14px}
+.profile-footer>:first-child {margin-right:auto;font-size:12px;color:var(--secondary);max-height:60px;overflow:auto}
+.profile-footer .option-hint {color:var(--warn)}
+.profile-confirm {margin:auto;width:min(410px,90%);padding:22px;border-radius:12px;color:var(--ink);background:var(--panel);border:1px solid var(--edge)}
+.profile-confirm p {margin:10px 0 16px;color:var(--secondary)}
+.profile-confirm::backdrop {background:#0009}
+.flag-editor {background:var(--panel)}
+.flag-editor .slider {align-items:center;margin:14px 0;grid-template-columns:112px minmax(0,1fr) 64px}
+.flag-editor .slider input {min-width:0;width:100%;height:16px}
+.flag-editor .value {color:var(--secondary);font-variant-numeric:tabular-nums;text-align:right}
+.flag-group {border-top:1px solid var(--line);padding:12px 0 0;margin-top:12px}
+.flag-group:not([open])>summary {margin:0;color:var(--body)}
+.flag-checks {display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-block:14px}
+.flag-checks label {display:flex;align-items:center;gap:8px}
+@container(max-width:700px) {
+  .profile-footer {flex-wrap:wrap;justify-content:flex-end}
+  .profile-footer>:first-child {flex-basis:100%}
+  .profile-head,.profile-footer,.profile-scroll {padding-inline:14px}
+}
+.profile-dialog>div:last-child button {flex-shrink:0}
 @container (max-width:1020px) {
   .workspace {padding:20px;--gap:12px;--inset:16px}
   .dashboard nav {padding-inline:8px}
@@ -201,12 +233,6 @@ progress::-webkit-progress-value {background:var(--accent)}
 }
 
 ::selection {background:var(--accent-soft);color:var(--ink)}
-.profile-fields>* {flex-shrink:0}
-[aria-label="Model profile"]>div {overflow-y:auto}
-[aria-label="Model profile"]>div>:not(.profile-fields) {flex-shrink:0}
-[aria-label="Model profile"] .profile-fields {min-height:180px}
-[aria-label="Model profile"] .tools select {margin-block:8px}
-[aria-label="Model profile"] .tools>.editor {margin-bottom:10px}
 .benchmark-table {table-layout:fixed}
 .benchmark-table :is(th,td) {padding:8px 4px;overflow-wrap:anywhere}
 .benchmark-table th {text-transform:none;letter-spacing:0}
@@ -218,3 +244,104 @@ progress::-webkit-progress-value {background:var(--accent)}
 @media (max-height:740px) {
   .workspace {--inset:16px;--gap:12px;padding-block:18px}
 }
+
+.search-settings p {color:var(--secondary);line-height:1.55;margin:6px 0;overflow-wrap:anywhere}
+.search-settings p[role=alert] {color:var(--danger)}
+.search-settings label {display:grid;gap:5px;color:var(--secondary);max-width:100%}
+.search-settings input {min-width:0;max-width:100%}
+
+.memory-settings fieldset {min-width:0;border:0;padding:0}
+.memory-settings p {font-size:13px;color:var(--secondary);line-height:1.55;margin:7px 0;overflow-wrap:anywhere}
+.memory-settings [role=alert] {color:var(--danger)}
+.memory-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:12px;margin:12px 0}
+.memory-grid label {display:grid;gap:6px;min-width:0;font-size:13px;color:var(--secondary)}
+.memory-grid select {width:100%;min-width:0}
+.context-meter {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--secondary)}
+.context-meter progress {flex:1;min-width:80px;height:7px;border-radius:4px;overflow:hidden}
+.context-meter progress::-webkit-progress-bar {background:var(--well)}
+.context-meter progress::-webkit-progress-value {background:var(--accent)}
+.context-warning {color:var(--warn)}
+
+/* Runtime options share the model profile's scroll area. */
+.launch-options {min-width:0;line-height:1.55}
+.launch-options label {display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.launch-options input[type=checkbox] {width:16px;height:16px;flex-shrink:0;accent-color:var(--accent)}
+.launch-options code {color:var(--secondary);font-size:11px;font-weight:400;overflow-wrap:anywhere}
+.launch-options small {font-size:12px;color:var(--secondary);overflow-wrap:anywhere;white-space:normal}
+.other-tools {margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.other-tools summary {cursor:pointer}
+.other-tools>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:12px 0 2px}
+.option-filter {position:sticky;top:0;display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px 0;background:var(--canvas);z-index:1}
+.option-filter input:not([type=checkbox]) {flex:1 1 165px}
+.option-row {padding:13px 0;border-bottom:1px solid var(--line)}
+.option-line {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin-bottom:4px}
+.option-line>label {font-weight:500;overflow-wrap:anywhere}
+.option-line>input,.option-line>select {margin:0 0 0 auto!important;width:clamp(120px,24vw,260px)}
+.option-row:has(input:disabled) label {color:var(--secondary);cursor:default}
+.option-row small {display:block}
+.launch-options :focus-visible {outline:1px solid var(--accent);outline-offset:2px}
+
+.recovery-notice {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;
+  padding:14px 16px;border:1px solid var(--edge);border-radius:var(--radius);
+  background:var(--well);font-size:13px
+}
+.recovery-notice>div {flex:1 1 270px}
+.recovery-notice strong {color:var(--warn);font-weight:600}
+.recovery-notice p {margin-top:4px;color:var(--secondary)}
+
+.studio {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;max-width:100%;font-size:13px;overflow-wrap:anywhere}
+.studio p,.studio pre {color:var(--secondary);font-size:12px;line-height:1.55;white-space:pre-wrap}
+.studio :is(button,input,textarea,select){max-width:100%;min-width:0}
+.studio textarea,.studio input:not([type=checkbox]){width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--well)}
+.studio summary {cursor:pointer;font-weight:600;padding:6px 0}
+.studio section,.studio details {display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.studio button {justify-self:start;white-space:normal}
+.plan-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+
+/* Keep access controls visible without wading through runtime flags. */
+.pc-entry {background:var(--accent-soft);padding:7px 10px;border-radius:8px;font-weight:600}
+.profile-head .preset-select {white-space:nowrap;flex-shrink:0;margin-left:auto}
+.profile-head .profile-nav {width:100%;padding:0;background:transparent}
+.profile-head .profile-nav button {padding:8px 10px;flex:auto;white-space:nowrap}
+.profile-head .profile-nav button[aria-pressed=true] {color:var(--accent);background:var(--accent-soft)}
+.pc-access {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;line-height:1.55;overflow-wrap:anywhere}
+.pc-access p {color:var(--secondary);font-size:12px}
+.pc-access [role=alert],.pc-access .option-hint {color:var(--warn)}
+.access-card,.access-notice {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;border:1px solid var(--line);border-radius:12px;padding:16px;background:var(--panel)}
+.access-title,.access-intro,.access-path,.access-guide,.tools .add-share {display:flex;align-items:center;gap:10px}
+.access-intro,.access-path {justify-content:space-between}
+.access-title span,.access-intro span {margin-left:auto;color:var(--secondary);font-size:12px}
+.access-title svg,.access-guide svg {color:var(--accent);flex:none}
+.access-path {padding:6px 10px;border-radius:7px;background:var(--well)}
+.access-path code {font-size:12px;min-width:0}
+.pc-access button {justify-self:start;white-space:normal}
+.tools .add-share {color:var(--accent);border-color:var(--edge)}
+.pc-access label {display:flex;align-items:center;gap:10px;cursor:pointer}
+.pc-access input[type=checkbox] {width:17px;height:17px;flex-shrink:0;accent-color:var(--accent)}
+.pc-access label:has(input:disabled){color:var(--secondary);cursor:default}
+.shell-choice label {padding:10px 12px;border-radius:8px;background:var(--well);font-weight:600}
+.shell-choice label:has(input:checked){background:var(--accent-soft);color:var(--accent)}
+.access-guide {align-items:start;padding:4px 2px}
+.access-guide button {margin-top:8px}
+.catalog-group {border-bottom:1px solid var(--line)}
+.catalog-group>summary {cursor:pointer;font-weight:600;padding:14px 0}
+.catalog-group>summary small {float:right;font-weight:400}
+.catalog-group[open]>summary {color:var(--accent)}
+.tools .open-access {color:var(--accent)}
+@media(max-width:750px){
+  .profile-head .profile-nav button {padding:7px;font-size:12px}
+  .profile-head .preset-select select {width:110px}
+  .access-card {padding:12px}
+}
+
+.pc-access {grid-template-columns:repeat(auto-fit,minmax(min(100%,max(245px,44%)),1fr));align-items:start}
+.pc-access>:not(.access-card) {grid-column:1/-1}
+.access-card {min-width:0;align-self:stretch;align-content:start}
+.access-title {flex-wrap:wrap;gap:6px}
+.access-path {flex-wrap:wrap}
+.access-path code {flex:1 1 120px}
+.access-card .other-tools>div {grid-template-columns:minmax(0,1fr)}
+.access-card .shell-choice label {line-height:1.35}
+.access-card .access-title span {font-size:11px}
+.profile-fields:has(.pc-access) {margin-top:0}

@@ -1,19 +1,40 @@
+mod article;
 pub mod benchmark;
 pub mod config;
 pub mod defender;
 mod diagnostics;
 pub mod dxgi;
+mod evidence;
 mod fast_download;
 mod flag_codec;
 pub mod gguf;
 pub mod hf_importer;
 pub mod icons;
+mod launch;
 pub mod logs;
+pub mod mcp;
+pub mod memory;
+mod optimizer;
+pub mod access;
+mod shared_folders;
+#[tauri::command]
+fn profile_versions(mgr:State<'_,Arc<ServerManager>>,model_id:String)->Vec<(String,ModelConfig)>{
+    mgr.revisions(&model_id)
+}
+#[tauri::command]
+fn queue_restart(app:AppHandle,mgr:State<'_,Arc<ServerManager>>,enable:bool)->Result<(),String>{
+    mgr.queue_restart(&app,enable)
+}
+#[tauri::command]
+fn saved_evidence(mgr:State<'_,Arc<ServerManager>>,query:String)->Result<String,String>{
+    evidence::recall(&mgr.paths,&query)
+}
 pub mod migration;
 pub mod models;
 pub mod paths;
 mod ports;
 mod queue;
+mod recovery;
 pub mod rocm_updater;
 pub mod server;
 pub mod single_instance;
@@ -196,11 +217,12 @@ async fn run_speed_test(
 
 #[tauri::command]
 async fn update_rocm_runtime(
+    older: Option<String>,
     app: AppHandle,
     mgr: State<'_, Arc<ServerManager>>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(&mgr);
-    mgr.update_rocm_runtime(app).await
+    mgr.update_rocm_runtime(app,older).await
 }
 
 #[tauri::command]
@@ -278,6 +300,11 @@ fn cancel_hf_import(mgr: State<'_, Arc<ServerManager>>, cleanup_parts: bool) -> 
 }
 
 #[tauri::command]
+fn recovered_profile(mgr: State<'_, Arc<ServerManager>>, model_id: String) -> Result<ModelConfig, String> {
+    mgr.recovered_profile(&model_id)
+}
+
+#[tauri::command]
 fn get_model_profile(
     mgr: State<'_, Arc<ServerManager>>,
     model_id: String,
@@ -310,7 +337,7 @@ async fn pick_gguf_file(
     };
     tokio::task::spawn_blocking(move || win32_process::pick_gguf_file(hwnd, Some(&models_dir)))
         .await
-        .map_err(|e| format!("File picker task panicked: {}", e))
+        .map_err(|e| format!("File picker task panicked: {}", e))?
 }
 
 #[tauri::command]
@@ -396,6 +423,14 @@ pub fn run(
         .manage(Arc::clone(&manager))
         .invoke_handler(tauri::generate_handler![
             dashboard_ready,
+            memory::save_memory_plan,
+            optimizer::optimize, profile_versions,queue_restart,saved_evidence,
+            shared_folders::pick_shared_folder, access::notebook, access::test_endpoint, access::audit,
+            memory::prompt_cache,
+            mcp::get_searxng,
+            mcp::set_searxng,
+            mcp::check_search_tool,
+            mcp::registered_pc_tools,
             get_snapshot,
             open_web_ui,
             wake_or_load,
@@ -430,8 +465,10 @@ pub fn run(
             edit_queue,
             cancel_hf_import,
             get_model_profile,
+            recovered_profile,
             save_model_profile,
             preview_command,
+            launch::launch_help,
             estimate_vram_fit,
             fit_context_to_vram_cmd,
             preview_model_migration,
@@ -586,9 +623,12 @@ async fn local_model(
             .unwrap()
             .captures(&name)
         {
-            if files.len() != c[1].parse::<usize>().unwrap_or_default() {
+            if files.len() != c[1].parse::<usize>().unwrap_or_default() || !files.contains(&source) {
                 return Err("Incomplete shard set".into());
             }
+        }
+        if mode == "link" {
+            return mgr.link_local_model(&app, &first);
         }
         let projector = models::projector(&source);
         let description = format!(
@@ -616,7 +656,6 @@ async fn local_model(
         let dest = root.join(&slug);
         mgr.paths.check_write(&dest)?;
         let target = match mode.as_str() {
-            "link" => first,
             "copy" | "move" => {
                 let portable = mgr.paths.root.canonicalize().map_err(|e| e.to_string())?;
                 if mode == "move"
@@ -795,7 +834,7 @@ fn estimate_vram_fit(
         .filter(|&mb| mb > 0.0)
         .unwrap_or(vram_fit::DEFAULT_VRAM_CEILING_MB);
 
-    Ok(vram_fit::estimate_vram_with_gguf(
+    let mut estimate = vram_fit::estimate_vram_with_gguf(
         model_bytes,
         mmproj_bytes,
         ctx,
@@ -804,7 +843,11 @@ fn estimate_vram_fit(
         &ctv,
         ceiling_mb,
         gguf_meta.as_ref(),
-    ))
+    );
+    if args.iter().any(|a| matches!(a.as_str(), "--no-kv-offload" | "-nkvo")) {
+        estimate.place_kv_in_ram();
+    }
+    Ok(estimate)
 }
 
 #[tauri::command]
@@ -867,7 +910,12 @@ fn fit_context_to_vram_cmd(
             .to_string()
     })?;
 
-    if let Some(p) = model.presets.get_mut(&target_preset) {
+    if let Some(memory) = model.memory.as_mut() {
+        if memory.ram_kv {
+            return Err("The KV cache is already in RAM. Reduce GPU offload instead.".into());
+        }
+        memory.context = safe_ctx;
+    } else if let Some(p) = model.presets.get_mut(&target_preset) {
         vram_fit::set_context_arg(&mut p.args, safe_ctx);
     } else {
         vram_fit::set_context_arg(&mut model.base_args, safe_ctx);

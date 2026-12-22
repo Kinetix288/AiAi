@@ -101,6 +101,8 @@ pub struct ActiveConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<crate::memory::MemoryPlan>,
     #[serde(default)]
     pub preset_order: Vec<String>,
     #[serde(default)]
@@ -125,6 +127,8 @@ pub struct ModelConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PresetConfig {
+    #[serde(default,skip_serializing_if="crate::access::Access::absent")]
+    pub access: crate::access::Access,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -203,6 +207,7 @@ impl AppConfig {
         presets.insert(
             "balanced".to_string(),
             PresetConfig {
+                access: Default::default(),
                 args: vec![
                     "-c".into(),
                     "32768".into(),
@@ -217,6 +222,7 @@ impl AppConfig {
         presets.insert(
             "long_context".to_string(),
             PresetConfig {
+                access: Default::default(),
                 args: vec![
                     "-c".into(),
                     "65536".into(),
@@ -231,6 +237,7 @@ impl AppConfig {
         presets.insert(
             "direct".to_string(),
             PresetConfig {
+                access: Default::default(),
                 args: vec![
                     "-c".into(),
                     "32768".into(),
@@ -248,6 +255,7 @@ impl AppConfig {
         models.insert(
             "qwen4-heretic-v3".to_string(),
             ModelConfig {
+                memory: None,
                 preset_order: Vec::new(),
                 pinned: false,
                 note: String::new(),

@@ -18,7 +18,7 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -272,12 +272,12 @@ pub fn get_disk_space(path: &Path) -> Result<DiskSpaceInfo, String> {
 
 /// Native Win32 file picker filtered to `*.gguf`.
 /// Passes `hwnd_owner` (the Dashboard HWND when available) so the dialog stays on top.
-pub fn pick_gguf_file(hwnd_owner: Option<isize>, initial_dir: Option<&Path>) -> Option<String> {
+pub fn pick_gguf_file(hwnd_owner: Option<isize>, initial_dir: Option<&Path>) -> Result<Option<String>, String> {
     let filter: Vec<u16> = "GGUF Files (*.gguf)\0*.gguf\0All Files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
     let title: Vec<u16> = "Select GGUF File\0".encode_utf16().collect();
-    let mut file_buf = vec![0u16; 4096];
+    let mut file_buf = vec![0u16; 32768];
 
     let init_dir_wide: Option<Vec<u16>> = initial_dir.filter(|p| p.exists()).map(|p| {
         p.as_os_str()
@@ -296,7 +296,7 @@ pub fn pick_gguf_file(hwnd_owner: Option<isize>, initial_dir: Option<&Path>) -> 
     if let Some(ref dir) = init_dir_wide {
         ofn.lpstrInitialDir = PCWSTR(dir.as_ptr());
     }
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
     unsafe {
         if GetOpenFileNameW(&mut ofn).as_bool() {
@@ -305,13 +305,14 @@ pub fn pick_gguf_file(hwnd_owner: Option<isize>, initial_dir: Option<&Path>) -> 
                 .position(|&c| c == 0)
                 .unwrap_or(file_buf.len());
             let selected = String::from_utf16_lossy(&file_buf[..len]);
-            if selected.trim().is_empty() {
-                None
-            } else {
-                Some(selected)
-            }
+            Ok((!selected.is_empty()).then_some(selected))
         } else {
-            None
+            let code = CommDlgExtendedError().0;
+            if code == 0 {
+                Ok(None)
+            } else {
+                Err(format!("Windows could not open the GGUF picker (0x{code:X})."))
+            }
         }
     }
 }

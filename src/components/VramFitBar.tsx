@@ -108,7 +108,7 @@ export function VramFitBar({
           <span className="metric text-[12px] text-[var(--secondary)]">
             Weights {fmtGb(estimate.weights_mb)}
             {estimate.mmproj_mb > 0 && " · Vision " + fmtGb(estimate.mmproj_mb)}
-            {" · KV "}{fmtGb(estimate.kv_cache_mb)} · Runtime {fmtGb(estimate.overhead_mb)} GB
+            {" · KV "}{estimate.ram_kv_mb ? fmtGb(estimate.ram_kv_mb)+" GB in RAM" : fmtGb(estimate.kv_cache_mb)} · Runtime {fmtGb(estimate.overhead_mb)} GB
           </span>
           {showFitButton && (
             <button

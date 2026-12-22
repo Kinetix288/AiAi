@@ -74,7 +74,7 @@ fn drive_label_for(path: &Path) -> String {
     }
 }
 
-fn is_strictly_inside_dir(root: &Path, candidate: &Path) -> bool {
+pub(crate) fn is_strictly_inside_dir(root: &Path, candidate: &Path) -> bool {
     let r = updates::canonical_key(root);
     let c = updates::canonical_key(candidate);
     let r_trimmed = r.trim_end_matches('\\');

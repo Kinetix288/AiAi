@@ -1,7 +1,9 @@
 import {useState,useEffect} from "react"
 import {invoke} from "@tauri-apps/api/core"
 import {listen} from "@tauri-apps/api/event"
-import type {DiscoveredModel} from "../types"
+import {MemorySettings} from "./MemorySettings"
+import {SearchSettings} from "./SearchSettings"
+import type {DiscoveredModel,ServerSnapshot} from "../types"
 import {VisualFlagEditor,Preview} from "./VisualFlagEditor"
 type MigrationPreview={current_dir:string,current_free_bytes:number,target_dir:string,file_count:number,total_bytes:number,target_free_bytes:number,required_bytes:number,conflicts:string[],has_enough_space:boolean}
 type MigrationProgress={stage:string,current_file:string,file_index:number,file_total:number,bytes_copied:number,total_bytes:number,percent:number}
@@ -19,7 +21,7 @@ function theme({accent,scale}:Settings["ui"]){
  style.setProperty("--accent-ink",r*.2126+g*.7152+b*.0722>.179?"#000":"#fff")
  style.setProperty("zoom",String(scale/100))
 }
-export function Preferences({visible,model,error}:{visible:boolean,model?:DiscoveredModel,error:(s:string)=>void}){
+export function Preferences({visible,model,error,server}:{server:ServerSnapshot,visible:boolean,model?:DiscoveredModel,error:(s:string)=>void}){
  const [settings,set]=useState<Settings>(),[note,msg]=useState("")
  const [targetDir,setTargetDir]=useState(""),[migPreview,setMigPreview]=useState<MigrationPreview|null>(null)
  const [migProg,setMigProg]=useState<MigrationProgress|null>(null),[migBusy,setMigBusy]=useState(false),[copyModels,setCopyModels]=useState(true)
@@ -69,6 +71,8 @@ export function Preferences({visible,model,error}:{visible:boolean,model?:Discov
  <VisualFlagEditor model={model} label="OOM fallback" args={args} change={args=>set({...settings,args})}/>
  <details className="editor"><summary>Command preview</summary><Preview fallback={args}/></details>
  <div className="row"><button className="primary" onClick={()=>action("save")}>Save Settings</button><button onClick={()=>action("snapshot")}>Snapshot Saved Config</button><button onClick={()=>action("restore")}>Restore Snapshot</button>{note}</div>
+ <MemorySettings key={server.active_model_id} server={server}/>
+ <SearchSettings server={server}/>
  <details className="editor">
   <summary>Model storage relocation</summary>
   <div className="row">

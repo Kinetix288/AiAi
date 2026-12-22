@@ -8,6 +8,14 @@ use aiai_launcher_lib::single_instance::{
 
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--aiai-bridge")){
+        let _=aiai_launcher_lib::access::stdio();
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--aiai-searxng")) {
+        let _ = aiai_launcher_lib::mcp::run_stdio();
+        return;
+    }
     let paths = PortablePaths::resolve();
     let temp = paths.root.join("cache/tmp");
     if paths.check_write(&temp).is_err()

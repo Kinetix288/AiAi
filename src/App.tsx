@@ -1,3 +1,5 @@
+import { diagnose } from "./utils/tuning"
+import { Race } from "./components/Studio"
 import { BenchmarkMatrix } from "./components/BenchmarkMatrix";
 import {CommandPalette,copyApi} from "./components/CommandPalette"
 import { Diagnostics } from "./components/Diagnostics";
@@ -6,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  LayoutDashboard, Layers, Settings2, ScrollText, Activity,
+  ShieldCheck, LayoutDashboard, Layers, Settings2, ScrollText, Activity,
   AlertTriangle,
   ArrowRight,
   Bug,
@@ -95,12 +97,15 @@ export default function App() {
   const [defenderInfo, setDefenderInfo] = useState<DefenderCheckResult | null>(
     null
   );
+  const [older,setOlder]=useState("")
+  const [confirmOlder,askOlder]=useState("")
   const [confirmRocmUpdate, setConfirmRocmUpdate] = useState(false);
   const [rocmProgress, setRocmProgress] = useState<RocmUpdateProgress | null>(
     null
   );
 
   // Phase 3 states
+  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options"|"Optimize"|"Folders & shell"|"Recovery">("Preset")
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [idleInput, setIdleInput] = useState("25");
@@ -324,6 +329,18 @@ export default function App() {
     }
   }
 
+  function openGguf(selectedPath?: string) {
+    return runAction("open-gguf", async () => {
+      const path = selectedPath ?? await invoke<string | null>("pick_gguf_file");
+      if (!path) return;
+      const modelId = await invoke<string>("local_model", { path, mode: "link" });
+      if (modelId !== snap?.active_model_id) {
+        await invoke("switch_model", { modelId });
+      }
+      setActiveTab("console");
+    });
+  }
+
   async function handleSaveErgonomics() {
     const parsedIdle = Math.max(0, Number.parseInt(idleInput, 10) || 0);
     await runAction("ergonomics", async () => {
@@ -415,7 +432,10 @@ export default function App() {
       if (e.defaultPrevented || e.isComposing || e.repeat || !snap) return;
       if (document.querySelector('[aria-label="Commands"]')) return;
       if (e.key === "Escape") {
-        if (editingModelId) setEditingModelId(null);
+        if (editingModelId) {
+          if (!document.querySelector("dialog[open]"))
+            document.querySelector<HTMLButtonElement>('[aria-label="Model profile"] [aria-label="Close modal"]')?.click()
+        }
         else if (showAppPicker) setShowAppPicker(false);
         else if (confirmRocmUpdate) setConfirmRocmUpdate(false);
         return;
@@ -454,6 +474,8 @@ export default function App() {
       ? Math.max(0, (nowMs - snap.loading_started_ms) / 1000)
       : 0;
 
+  const canOpenGguf = !busyAction && !snap.rocm_updating &&
+    snap.status !== "loading" && snap.status !== "generating";
   const activePresets = activeModel?.presets ?? [snap.active_preset];
   const maskedKey = snap.lan_api_key
     ? `${snap.lan_api_key.slice(0, 8)}${"•".repeat(16)}${snap.lan_api_key.slice(-4)}`
@@ -603,6 +625,7 @@ export default function App() {
               </button>
             </div>
 
+            <p className="profile-tip">{diagnose([snap.crash_info.message,...snap.crash_info.stderr_tail].join(" "))}</p>
             {snap.crash_info.stderr_tail.length > 0 && (
               <pre className="rounded-lg bg-[var(--well)] border border-[var(--line)] p-4 text-[13px] leading-[1.55] text-[var(--danger)] overflow-x-auto max-h-48 select-text">
                 {snap.crash_info.stderr_tail.join("\n")}
@@ -617,7 +640,7 @@ export default function App() {
             <Diagnostics error={handleError} />
           </details>
         )}
-        <Preferences visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
+        <Preferences server={snap} visible={activeTab==="config"} model={snap.models.find(m=>m.id===snap.active_model_id)} error={handleError}/>
         {/* Active Tab View */}
         {activeTab === "console" && (
           <div className="launch-view">
@@ -728,17 +751,33 @@ export default function App() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStorageRefreshSignal((n) => n + 1);
-                    setActiveTab("models");
-                  }}
-                  className="link-action"
-                >
-                  Change model
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="launch-actions">
+                  <button className="link-action pc-entry" disabled={!snap.active_model_id||!!busyAction||snap.rocm_updating}
+                    onClick={()=>{setProfileTab("Folders & shell");setEditingModelId(snap.active_model_id)}}><ShieldCheck size={16}/>Folders &amp; shell</button>
+                  <button className="link-action" disabled={!snap.active_model_id||!!busyAction}
+                    onClick={()=>{setProfileTab("Optimize");setEditingModelId(snap.active_model_id)}}>Optimize</button>
+                  <button type="button" className="link-action"
+                    disabled={!snap.active_model_id || !!busyAction || snap.rocm_updating}
+                    onClick={()=>{setProfileTab("Launch options"); setEditingModelId(snap.active_model_id)}}>
+                    Launch options
+                  </button>
+                  <button type="button" className="link-action"
+                    title="Select a GGUF on this PC and use it in place. A running server will restart."
+                    disabled={!canOpenGguf} onClick={() => openGguf()}>
+                    <FolderOpen size={16}/> Open GGUF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStorageRefreshSignal((n) => n + 1);
+                      setActiveTab("models");
+                    }}
+                    className="link-action"
+                  >
+                    Change model
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -790,7 +829,22 @@ export default function App() {
               )}
 
             {/* Predicted memory remains visible before launch. */}
-            {vramEstimate && (
+            {snap.pending_settings && <div className="tools studio"><strong>{snap.restart_queued?"Restart queued":"Saved changes pending"}</strong>
+              <p>Wait for 8 seconds of idle metrics before restarting. A new request could still arrive during restart.</p>
+              <button disabled={!!busyAction||snap.benchmark_running} onClick={()=>runAction("queue",()=>invoke("queue_restart",{enable:!snap.restart_queued}))}>{snap.restart_queued?"Cancel queued restart":"Restart when idle"}</button></div>}
+            {snap.recovered && (
+              <div className="recovery-notice" role="status">
+                <div>
+                  <strong>Running with last working settings</strong>
+                  <p>The saved settings failed to load. Review the working copy before saving it for future launches.</p>
+                </div>
+                <button className="action" disabled={!!busyAction || snap.rocm_updating}
+                  onClick={()=>{setProfileTab("Recovery"); setEditingModelId(snap.active_model_id)}}>
+                  Review settings
+                </button>
+              </div>
+            )}
+            {vramEstimate && !snap.recovered && (
               <VramFitBar
                 compact
                 estimate={vramEstimate}
@@ -854,6 +908,15 @@ export default function App() {
                 </div>
               )}
 
+            {isServerActive && telemetry?.context_limit != null && telemetry.context_used != null && (
+              <div className="context-meter" title="Server slot occupancy, including cached tokens. The chat may compact earlier.">
+                <span>{telemetry.active_slots ? "Active context" : "Cached context"}</span>
+                <progress aria-label="Context tokens" max={telemetry.context_limit} value={telemetry.context_used}/>
+                <span className="tabular-nums">{telemetry.context_used.toLocaleString()} / {telemetry.context_limit.toLocaleString()} tokens</span>
+                {telemetry.context_used >= telemetry.context_limit * 0.8 && <span className="context-warning">Near limit</span>}
+              </div>
+            )}
+            {telemetry?.free_ram_mib!=null&&<div className="profile-tip">Available system RAM · {(telemetry.free_ram_mib/1024).toFixed(1)} GiB</div>}
             <VramMeter vram={telemetry?.vram} isActive={isServerActive} />
             <details className="disclosure">
               <summary><Activity size={17}/> Performance &amp; benchmarks</summary>
@@ -952,6 +1015,7 @@ export default function App() {
                     </p>
                   </div>
 
+                  <Race snap={snap}/>
                   <button
                     type="button"
                     onClick={() =>
@@ -991,13 +1055,14 @@ export default function App() {
           <StorageTab
             models={snap.models}
             activeModelId={snap.active_model_id}
+            onOpenGguf={canOpenGguf ? openGguf : undefined}
             busy={busyAction !== null || snap.rocm_updating}
             onSelectModel={(modelId) =>
               runAction(`model-${modelId}`, () =>
                 invoke("switch_model", { modelId })
               )
             }
-            onEditModel={(modelId) => setEditingModelId(modelId)}
+            onEditModel={(modelId,tab="Preset") => {setProfileTab(tab);setEditingModelId(modelId)}}
             onError={handleError}
             refreshSignal={storageRefreshSignal}
           />
@@ -1425,6 +1490,16 @@ export default function App() {
                     </div>
                   )}
 
+                  {snap.updates?.runtime.current_version&&!snap.rocm_updating&&<details className="studio tools">
+                    <summary>Install an earlier ROCm build</summary>
+                    <p>Unload first. Choose an older stable gfx110X build from the latest 50 releases. Older builds can lack fixes.</p>
+                    <input aria-label="Older build" placeholder="b1420" value={older} onChange={e=>{askOlder("");setOlder(e.target.value)}}/>
+                    {confirmOlder?<><button disabled={!!busyAction||isServerActive} onClick={()=>{
+                      askOlder("");runAction("rocm-update",()=>invoke("update_rocm_runtime",{older:confirmOlder}))
+                    }}>Replace {snap.updates.runtime.current_version} with {confirmOlder}</button>
+                    <button onClick={()=>askOlder("")}>Cancel</button></>:<button disabled={!!busyAction||isServerActive||!/^b\d{3,6}$/.test(older)} onClick={()=>askOlder(older)}>Review downgrade</button>}
+                  </details>}
+
                   {!snap.rocm_updating &&
                     snap.updates?.runtime.update_available &&
                     snap.updates.runtime.asset_url && (
@@ -1567,10 +1642,11 @@ export default function App() {
           </div>
         )}
       </main>
-      <CommandPalette snap={snap} tabs={TABS.map(t => t.id)} jump={id => setActiveTab(id as TabId)} error={handleError} />
+      {!editingModelId && <CommandPalette snap={snap} tabs={TABS.map(t => t.id)} jump={id => setActiveTab(id as TabId)} error={handleError} />}
 
       {editingModelId && (
         <ModelProfileModal
+          initialTab={profileTab} lan={snap.lan_mode}
           modelId={editingModelId} model={snap.models.find(m=>m.id===editingModelId)} running={snap.active_model_id===editingModelId&&["ready","generating","loading"].includes(snap.status)} initialPreset={snap.active_preset}
           onClose={() => setEditingModelId(null)}
           onError={handleError}

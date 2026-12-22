@@ -713,6 +713,7 @@ pub fn build_imported_model_config(
     presets.insert(
         "balanced".to_string(),
         PresetConfig {
+            access: Default::default(),
             args: balanced_args,
             lora_path: String::new(),
         },
@@ -720,6 +721,7 @@ pub fn build_imported_model_config(
     presets.insert(
         "long_context".to_string(),
         PresetConfig {
+            access: Default::default(),
             args: vec![
                 "-c".to_string(),
                 "65536".to_string(),
@@ -733,6 +735,7 @@ pub fn build_imported_model_config(
     );
 
     ModelConfig {
+        memory: None,
         preset_order: Vec::new(),
         pinned: false,
         note: String::new(),

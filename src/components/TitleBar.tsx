@@ -1,3 +1,4 @@
+import spark from "../../src-tauri/icons/32x32.png"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ExternalLink, Minus, X } from "lucide-react";
 import type { ServerStateKind } from "../types";
@@ -28,7 +29,7 @@ export function TitleBar({
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region onDoubleClick={() => appWindow.toggleMaximize()}>
-        <span className="brand-mark" aria-hidden="true"><i/><i/><i/><i/></span>
+        <img src={spark} alt="" width={26} height={26} className="pointer-events-none"/>
         AiAi
       </div>
       <div className="drag-space" data-tauri-drag-region onDoubleClick={() => appWindow.toggleMaximize()}/>

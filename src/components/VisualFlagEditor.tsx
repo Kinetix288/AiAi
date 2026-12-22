@@ -2,7 +2,7 @@ import {useEffect,useState} from "react"
 import {decode,encode,quote,parse,toggles,sampling} from "../utils/flagCodec"
 import type {DiscoveredModel} from "../types"
 
-export function VisualFlagEditor({label,args,change,model}:{label:string,args:string[],change:(a:string[])=>void,model?:DiscoveredModel}){
+export function VisualFlagEditor({label,args,change,model,expanded=false,managed=false}:{expanded?:boolean,managed?:boolean,label:string,args:string[],change:(a:string[])=>void,model?:DiscoveredModel}){
  const {flags,custom}=decode(args)
  const [text,setText]=useState(quote(args))
  useEffect(()=>{if(quote(parse(text))!==quote(args))setText(quote(args))},[args,text])
@@ -12,23 +12,30 @@ export function VisualFlagEditor({label,args,change,model}:{label:string,args:st
  change(encode(next,custom))
  }
  const ctx=Number(flags["-c"]||32768)
- const estimate=(model?.total_bytes??0)/2**30+1.25+ctx/16384*({"q4_0":.3,"q8_0":.55}[flags["-ctk"]]??1)
  const choices={...toggles}
  if(model?.mmproj)choices["--mmproj"]=[model.mmproj,"Enable Vision","Load this model's vision projector."]
- return <details className="tools editor" open={label==="Base arguments"}>
- <summary>{label} · {args.length} tokens</summary>
- <div className="row">{Object.entries(choices).map(([k,[v,title,hint]])=>{
+ const names=["Temperature","Top P","Top K","Min P","Repeat penalty"]
+ return <details className="tools editor flag-editor" open={expanded}>
+ <summary>{label}</summary>
+ <div className="row">{Object.entries({Deterministic:[0,1,1,0,1],Balanced:[.7,.95,40,.05,1.05],Creative:[1.1,.98,80,.02,1.1]}).map(([k,vals])=><button key={k} onClick={()=>patch(Object.fromEntries(sampling.map((s,i)=>[s,String(vals[i])])))}>{k}</button>)}</div>
+ {sampling.map((k,i)=><label className="slider" key={k} title={k}><span>{names[i]}</span><input aria-label={names[i]} type="range" min="0" max={[2,1,200,1,2][i]} step={i===2?1:.01} value={flags[k]??[.7,.95,40,.05,1][i]} onChange={e=>patch({[k]:e.target.value})}/><span className="value">{flags[k]??"inherit"}</span></label>)}
+ <details className="flag-group">
+ <summary>Runtime &amp; hardware</summary>
+ <div className="flag-checks">{Object.entries(choices).map(([k,[v,title,hint]])=>{
  const checked=flags[k]===(v??"")
  return <label key={k} title={hint}><input type="checkbox" checked={checked} onChange={()=>patch({[k]:checked?undefined:v??"",...(k==="--spec-type"?{"--spec-draft-n-max":checked?undefined:"2"}:{})})}/> {title}</label>
  })}</div>
+ {!managed && <>
  <div className="row" title="Smaller KV cache formats conserve VRAM.">KV cache {["f16","q8_0","q4_0"].map(v=><button key={v} aria-pressed={flags["-ctk"]===v} onClick={()=>patch({"-ctk":v,"-ctv":v})}>{v.toUpperCase()}</button>)}</div>
  <div className="row" title="Maximum context length in tokens.">Context {[16,32,64,128].map(v=><button key={v} aria-pressed={ctx===v*1024&&!!flags["-c"]} onClick={()=>patch({"-c":String(v*1024)})}>{v}K</button>)}
  <input aria-label="Custom context" type="number" min="1" value={flags["-c"]??""} onChange={e=>patch({"-c":e.target.value||undefined})}/></div>
- <div className="row">{Object.entries({Deterministic:[0,1,1,0,1],Balanced:[.7,.95,40,.05,1.05],Creative:[1.1,.98,80,.02,1.1]}).map(([k,vals])=><button key={k} onClick={()=>patch(Object.fromEntries(sampling.map((s,i)=>[s,String(vals[i])])))}>{k}</button>)}</div>
- {sampling.map((k,i)=><label className="slider" key={k}>{k}<input type="range" min="0" max={[2,1,200,1,2][i]} step={i===2?1:.01} value={flags[k]??[.7,.95,40,.05,1][i]} onChange={e=>patch({[k]:e.target.value})}/>{flags[k]??"inherit"}</label>)}
- {model&&<div title="Approximation assuming full offload, 1.25 GiB overhead and 1 GiB per 16K F16 context. Actual use varies by architecture.">Estimated VRAM · {estimate.toFixed(1)} / 20 GiB · {estimate>20?"Likely OOM":estimate>17?"Tight · Enable Q8 KV":"Safe"}<progress className="w-full" max="20" value={estimate}/></div>}
- <label>Custom Arguments<input className="w-full font-mono" value={text} onChange={e=>{setText(e.target.value);change(parse(e.target.value))}}/></label>
+ </>}
+ </details>
+ <details className="flag-group">
+ <summary>Manual arguments &amp; reset</summary>
+ <label>Arguments in this section<input className="w-full font-mono" value={text} onChange={e=>{setText(e.target.value);change(parse(e.target.value))}}/></label>
  <div className="row"><button onClick={()=>change(["-fa","on","--load-mode","mmap","--lazy-mode","on","-ngl","99","-ctk","q8_0","-ctv","q8_0","-c","16384",...custom])}>Reset to Safe ROCm Defaults</button></div>
+ </details>
  </details>
 }
 

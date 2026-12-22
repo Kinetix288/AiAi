@@ -23,6 +23,7 @@ use crate::icons::ServerStateKind;
 use crate::logs::{self, LogPair, LogTailChunk};
 use crate::models::{self, DiscoveredModel};
 use crate::paths::PortablePaths;
+use crate::recovery::Checkpoint;
 use crate::rocm_updater::{self, RocmUpdateProgress};
 use crate::storage::{self, ClearCacheResult, StorageOverview};
 use crate::telemetry::{self, TelemetrySnapshot};
@@ -60,11 +61,14 @@ pub struct ServerSnapshot {
     pub autostart_enabled: bool,
     pub loading_started_ms: Option<u64>,
     pub crash_info: Option<CrashInfo>,
+    pub recovered: bool,
     pub models: Vec<DiscoveredModel>,
     pub updates: Option<UpdateCheckResult>,
     pub updates_checking: bool,
     pub rocm_updating: bool,
     pub last_benchmark: Option<BenchmarkResult>,
+    pub pending_settings: bool,
+    pub restart_queued: bool,
     pub benchmark_running: bool,
     pub benchmark_history: Vec<BenchmarkHistoryEntry>,
     pub best_runs: Vec<usize>,
@@ -80,7 +84,23 @@ struct RunningProcess {
     job: JobGuard,
 }
 
+struct Recovery {
+    active: crate::config::ActiveConfig,
+    failed: ModelConfig,
+    working: ModelConfig,
+}
+
+struct Attempt {
+    active: crate::config::ActiveConfig,
+    profile: ModelConfig,
+    checkpoint: Checkpoint,
+}
+
 struct InnerState {
+    launched: Option<Vec<std::ffi::OsString>>,
+    waiting: Option<(AppConfig, Instant)>,
+    revisions: Vec<(String, String, ModelConfig)>,
+    recovered: Option<Recovery>,
     config: AppConfig,
     models: Vec<DiscoveredModel>,
     status: ServerStateKind,
@@ -176,6 +196,11 @@ pub fn assemble_server_args(
         append_dedup_layer(&mut pairs, &cfg.fallback.oom_extra_args);
     }
 
+    if let Some(memory) = &model.memory {
+        memory.apply(paths, &mut pairs);
+    }
+    crate::flag_codec::ensure_compatible_v_cache(&mut pairs);
+
     // Enforce managed portable --slot-save-path after all user/preset/fallback layers,
     // stripping both space-separated and equals forms.
     crate::flag_codec::remove_flag(&mut pairs, "--slot-save-path");
@@ -201,7 +226,7 @@ pub fn assemble_server_args(
 fn is_secret_flag(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "--api-key" | "--hf-token" | "--token" | "--access-token"
+        "--api-key" | "-hft" | "--hf-token" | "--token" | "--access-token"
     )
 }
 
@@ -300,6 +325,24 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn preset_requires_restart(status: ServerStateKind) -> bool {
+    matches!(
+        status,
+        ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+    )
+}
+
+#[test]
+fn preset_restart_policy_covers_each_server_state() {
+    use ServerStateKind::*;
+    for state in [Ready, Generating, Loading] {
+        assert!(preset_requires_restart(state));
+    }
+    for state in [Sleeping, Error] {
+        assert!(!preset_requires_restart(state));
+    }
+}
+
 impl ServerManager {
     pub fn new(paths: PortablePaths, config: AppConfig) -> Self {
         let models_dir = paths.resolve_path(&config.general.models_dir);
@@ -325,6 +368,7 @@ impl ServerManager {
             is_quitting: Arc::new(AtomicBool::new(false)),
             op_lock: Mutex::new(()),
             inner: StdMutex::new(InnerState {
+                recovered: None,
                 config,
                 models: discovered,
                 status: ServerStateKind::Sleeping,
@@ -347,6 +391,7 @@ impl ServerManager {
                 last_exit_instant: None,
                 active_cancel: None,
                 active_run_id: 0,
+                launched: None, waiting: None, revisions: Vec::new(),
                 running: None,
             }),
         }
@@ -354,6 +399,47 @@ impl ServerManager {
 
     pub fn config_clone(&self) -> AppConfig {
         self.inner.lock().unwrap().config.clone()
+    }
+
+    fn pending(&self,g:&InnerState)->bool {
+        let c=&g.config;
+        g.running.is_some() && g.launched.as_ref().is_some_and(|args|
+            c.models.get(&c.active.model).is_some_and(|m| *args!=crate::access::signature(c,m,&self.paths)))
+    }
+
+    pub fn revisions(&self,id:&str)->Vec<(String,ModelConfig)> {
+        self.inner.lock().unwrap().revisions.iter().filter(|(k,_,_)|k==id)
+            .map(|(_,date,m)|(date.clone(),m.clone())).collect()
+    }
+
+    pub fn queue_restart(&self,app:&AppHandle,enable:bool)->Result<(),String>{
+        {
+            let mut g=self.inner.lock().unwrap();
+            if enable && (!self.pending(&g) || g.benchmark_running || !matches!(g.status,ServerStateKind::Ready|ServerStateKind::Generating)){
+                return Err("No pending settings or server busy.".into())
+            }
+            g.waiting=enable.then(||(g.config.clone(),Instant::now()));
+        }
+        self.emit_state(app);
+        Ok(())
+    }
+
+    fn restart_idle<'a>(self:&'a Arc<Self>,app:&'a AppHandle,id:u64)
+        ->std::pin::Pin<Box<dyn std::future::Future<Output=bool>+Send+'a>>{
+        Box::pin(async move{
+            let Ok(_lock)=self.op_lock.try_lock() else{return false};
+            {
+                let mut g=self.inner.lock().unwrap();
+                if g.active_run_id!=id || g.benchmark_running || g.status!=ServerStateKind::Ready
+                    || self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) || !self.pending(&g)
+                    || !g.waiting.as_ref().is_some_and(|(cfg,t)|cfg==&g.config && t.elapsed()>=Duration::from_secs(8)){
+                    return false
+                }
+                g.waiting=None;
+            }
+            let _=self.start_server_locked(app.clone(),false,false).await;
+            true
+        })
     }
 
     pub fn snapshot(&self, app: &AppHandle) -> ServerSnapshot {
@@ -393,11 +479,14 @@ impl ServerManager {
             autostart_enabled,
             loading_started_ms: guard.loading_started_ms,
             crash_info: guard.crash_info.clone(),
+            recovered: guard.recovered.is_some(),
             models: guard.models.clone(),
             updates: guard.updates.clone(),
             updates_checking: guard.updates_checking,
             rocm_updating: guard.rocm_updating,
             last_benchmark: guard.last_benchmark.clone(),
+            pending_settings: self.pending(&guard),
+            restart_queued: guard.waiting.as_ref().is_some_and(|(cfg,_)|cfg==&guard.config),
             benchmark_running: guard.benchmark_running,
             benchmark_history: guard.benchmark_history.recent(usize::MAX),
             best_runs: guard.benchmark_history.best_indices().into_iter()
@@ -430,7 +519,9 @@ impl ServerManager {
     async fn stop_internal(&self) {
         let (cancel_tx, running_arc) = {
             let mut guard = self.inner.lock().unwrap();
+            guard.waiting = None;
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            guard.recovered = None;
             (guard.active_cancel.take(), guard.running.take())
         };
 
@@ -462,7 +553,9 @@ impl ServerManager {
     pub fn force_kill_sync(&self) {
         let (cancel_tx, running_arc) = {
             let mut guard = self.inner.lock().unwrap();
+            guard.waiting = None;
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            guard.recovered = None;
             (guard.active_cancel.take(), guard.running.take())
         };
 
@@ -514,6 +607,16 @@ impl ServerManager {
         open_browser_on_ready: bool,
         use_fallback: bool,
     ) -> Result<(), String> {
+        self.launch_locked(app, open_browser_on_ready, use_fallback, None).await
+    }
+
+    async fn launch_locked(
+        self: &Arc<Self>,
+        app: AppHandle,
+        open_browser_on_ready: bool,
+        use_fallback: bool,
+        recovery: Option<Recovery>,
+    ) -> Result<(), String> {
         // Stop any existing server and await full exit first
         self.stop_internal().await;
 
@@ -536,7 +639,9 @@ impl ServerManager {
             guard.status = ServerStateKind::Loading;
             guard.loading_started_ms = Some(now_epoch_ms());
             guard.crash_info = None;
-            guard.last_status_note = if use_fallback {
+            guard.last_status_note = if recovery.is_some() {
+                Some("Launch failed. Trying the last working settings once.".into())
+            } else if use_fallback {
                 Some("Starting with Safe Fallback flags".to_string())
             } else {
                 None
@@ -567,11 +672,21 @@ impl ServerManager {
             }
         };
 
+        let model_cfg = if let Some(retry) = &recovery {
+            if retry.active != cfg.active || retry.failed != model_cfg {
+                return Err("Settings changed during recovery. Launch again.".into());
+            }
+            retry.working.clone()
+        } else {
+            model_cfg
+        };
+
         if let Some(message) = crate::ports::conflict(&cfg.network.host, cfg.network.port) {
             {
                 let mut g = self.inner.lock().unwrap();
                 g.status = ServerStateKind::Error;
                 g.loading_started_ms = None;
+                g.last_status_note = None;
                 g.crash_info = Some(CrashInfo {
                     port_conflict: true, message: message.clone(), exit_code: None, stderr_tail: vec![],
                 });
@@ -618,11 +733,32 @@ impl ServerManager {
             .open(&log_pair.err_path)
             .map_err(|e| format!("Failed to open stderr log: {}", e))?;
 
-        let args = if use_fallback {
+        if let Some(memory) = model_cfg.memory.as_ref().filter(|_| !use_fallback) {
+            if let Err(e) = memory.prepare(&self.paths) {
+                self.set_error_state(&app, None, e.clone(), Vec::new());
+                return Err(e);
+            }
+        }
+        let mut args = if use_fallback {
             safe_launch_args(&cfg, &model_cfg, &self.paths)
         } else {
             assemble_server_args(&cfg, &model_cfg, &cfg.active.preset, false, &self.paths)
         };
+
+        let tool_check = match crate::launch::tool_policy(&args) {
+            Ok(true) if cfg.is_lan_mode() => Err("Disable LAN mode before using PC tools.".to_string()),
+            Ok(true) if !crate::launch::confirm_tools().await => Err("Local tool access declined. Disable tools in Launch options to start without them.".to_string()),
+            other => other,
+        };
+        if let Err(e) = tool_check {
+            self.set_error_state(&app, None, e.clone(), Vec::new());
+            return Err(e);
+        }
+        let remember = model_cfg.memory.as_ref().is_some_and(|p| p.remember_sources);
+        if let Err(e) = crate::access::configure(&self.paths,&cfg,&model_cfg,&mut args,remember) {
+            self.set_error_state(&app, None, e.clone(), Vec::new());
+            return Err(e);
+        }
 
         let job = match JobGuard::new() {
             Ok(j) => j,
@@ -633,6 +769,15 @@ impl ServerManager {
         };
 
         let mut cmd = Command::new(&server_exe);
+        for key in ["LLAMA_ARG_TOOLS","LLAMA_ARG_AGENT","LLAMA_ARG_ALLOW_UNAUTHENTICATED_TOOLS",
+                    "LLAMA_ARG_TOOLS_RUNTIME","LLAMA_ARG_CONNECT","LLAMA_ARG_CONNECT_CODE","LLAMA_ARG_CORS_ORIGINS"] {
+            cmd.env_remove(key);
+        }
+        if crate::access::managed(&cfg,&model_cfg) {
+            for (key,_) in std::env::vars_os(){
+                if key.to_string_lossy().to_ascii_uppercase().starts_with("LLAMA_ARG_"){cmd.env_remove(key);}
+            }
+        }
         cmd.args(&args)
             .env("HIP_VISIBLE_DEVICES", &cfg.general.hip_visible_devices)
             .stdout(Stdio::piped())
@@ -643,6 +788,22 @@ impl ServerManager {
             cmd.current_dir(parent);
         }
 
+        if self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("Launcher is closing.".into());
+        }
+        if recovery.is_some() && self.inner.lock().unwrap().config != cfg {
+            return Err("Settings changed while preparing recovery. Launch again.".into());
+        }
+        let launched=crate::access::signature(&cfg,&model_cfg,&self.paths);
+        let attempt = if use_fallback || recovery.is_some() {
+            None
+        } else {
+            Checkpoint::new(&self.paths, &cfg, &model_cfg).map(|checkpoint| Attempt {
+                active: cfg.active.clone(),
+                profile: model_cfg,
+                checkpoint,
+            })
+        };
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -676,8 +837,13 @@ impl ServerManager {
 
         let run_id = {
             let mut guard = self.inner.lock().unwrap();
+            if self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("Launcher is closing.".into());
+            }
+            guard.waiting = None;
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
             guard.active_cancel = Some(cancel_tx);
+            guard.launched=(!use_fallback).then_some(launched);
             guard.running = Some(Arc::clone(&proc_arc));
             guard.last_log_pair = Some(log_pair.clone());
             guard.active_run_id
@@ -702,6 +868,8 @@ impl ServerManager {
                 browser_cfg,
                 err_path,
                 open_browser_on_ready,
+                attempt,
+                recovery,
             )
             .await;
         });
@@ -721,6 +889,8 @@ impl ServerManager {
         browser_cfg: crate::config::BrowserConfig,
         err_path: PathBuf,
         open_browser_on_ready: bool,
+        attempt: Option<Attempt>,
+        recovery: Option<Recovery>,
     ) {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(1200))
@@ -729,42 +899,44 @@ impl ServerManager {
 
         let health_url = format!("http://127.0.0.1:{}/health", port);
 
-        // Phase A: Poll /health every 250 ms until HTTP 200
+        // A retry is only eligible before the first successful health check.
+        let mut healthy = false;
         loop {
             if *cancel_rx.borrow() {
                 return;
             }
-
             if let Some(exit_code) = Self::check_child_exited(&proc_arc) {
+                if let Some(failed) = attempt {
+                    if self.retry_startup(&app, run_id, failed, open_browser_on_ready).await {
+                        return;
+                    }
+                }
                 self.handle_unexpected_exit(&app, run_id, exit_code, &err_path);
                 return;
+            }
+            if healthy {
+                break;
             }
 
             let mut req = client.get(&health_url);
             if let Some(ref k) = api_key {
                 req = req.bearer_auth(k);
             }
-
-            let healthy = match req.send().await {
-                Ok(resp) => resp.status().is_success(),
-                Err(_) => false,
-            };
-
-            if healthy {
-                break;
-            }
-
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-                _ = cancel_rx.changed() => {
-                    if *cancel_rx.borrow() {
-                        return;
-                    }
+            healthy = req.send().await.is_ok_and(|r| r.status().is_success());
+            if !healthy {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = cancel_rx.changed() => return,
                 }
             }
         }
 
-        // Transition to Ready
+        // Serialize checkpoint writes with launches, without holding the snapshot mutex for disk I/O.
+        let op = self.op_lock.lock().await;
+        if self.inner.lock().unwrap().active_run_id != run_id {
+            return;
+        }
+        let cache_failed = attempt.is_some_and(|success| success.checkpoint.save(&self.paths).is_none());
         let should_trigger_updates = {
             let mut guard = self.inner.lock().unwrap();
             if guard.active_run_id != run_id {
@@ -778,6 +950,13 @@ impl ServerManager {
                 }
                 Self::send_toast(&app, "AIAI Launcher", "Model ready");
             }
+            if cache_failed {
+                guard.last_status_note = Some("Ready. Could not save recovery settings.".into());
+            }
+            if recovery.is_some() {
+                guard.last_status_note = None;
+                guard.recovered = recovery;
+            }
             guard.status = ServerStateKind::Ready;
             guard.loading_started_ms = None;
             guard.crash_info = None;
@@ -788,6 +967,7 @@ impl ServerManager {
             trigger
         };
 
+        drop(op);
         self.emit_state(&app);
 
         if open_browser_on_ready {
@@ -861,6 +1041,13 @@ impl ServerManager {
                     changed
                 };
                 if changed { self.emit_state(&app); }
+                let queued={
+                    let mut g=self.inner.lock().unwrap();
+                    if g.waiting.as_ref().is_some_and(|(cfg,_)|cfg!=&g.config){g.waiting=None;}
+                    g.waiting.is_some()
+                };
+                if queued && !generating && !last_fingerprint.is_empty() && last_activity.elapsed()>=Duration::from_secs(8)
+                    && self.restart_idle(&app,run_id).await {return}
             } else {
                 last_activity = Instant::now();
             }
@@ -885,6 +1072,43 @@ impl ServerManager {
                 }
             }
         }
+    }
+
+    // Box the single retry to break the launch -> supervisor -> launch future cycle.
+    fn retry_startup<'a>(
+        self: &'a Arc<Self>, app: &'a AppHandle, run_id: u64, failed: Attempt, open: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            let _op = self.op_lock.lock().await;
+            let cfg = {
+                let guard = self.inner.lock().unwrap();
+                if guard.active_run_id != run_id || self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
+                    return true; // Stop, Quit, or a newer launch already won.
+                }
+                if guard.config.active != failed.active || guard.rocm_updating
+                    || models::resolve_model_config(&guard.config, &guard.models, &failed.active.model).as_ref() != Some(&failed.profile)
+                {
+                    return false;
+                }
+                guard.config.clone()
+            };
+            let Some(working) = failed.checkpoint.previous(&self.paths, &cfg, &failed.profile) else {
+                return false;
+            };
+            let args = |p: &ModelConfig| assemble_server_args(&cfg, p, &failed.active.preset, false, &self.paths);
+            if args(&working) == args(&failed.profile) {
+                return false;
+            }
+            self.inner.lock().unwrap().last_exit_instant = Some(Instant::now());
+            let retry = Recovery { active: failed.active, failed: failed.profile, working };
+            if let Err(message) = self.launch_locked(app.clone(), open, false, Some(retry)).await {
+                let loading = self.inner.lock().unwrap().status == ServerStateKind::Loading;
+                if loading {
+                    self.set_error_state(app, None, message, vec![]);
+                }
+            }
+            true
+        })
     }
 
     fn check_child_exited(proc_arc: &Arc<StdMutex<Option<RunningProcess>>>) -> Option<Option<i32>> {
@@ -922,9 +1146,12 @@ impl ServerManager {
             if guard.active_run_id != run_id {
                 return;
             }
+            guard.waiting=None;
             guard.running = None;
             guard.active_cancel = None;
             guard.last_exit_instant = Some(Instant::now());
+            guard.recovered = None;
+            guard.last_status_note = None;
             guard.status = ServerStateKind::Error;
             guard.loading_started_ms = None;
             guard.crash_info = Some(CrashInfo {
@@ -955,6 +1182,8 @@ impl ServerManager {
     ) {
         {
             let mut guard = self.inner.lock().unwrap();
+            guard.recovered = None;
+            guard.last_status_note = None;
             guard.status = ServerStateKind::Error;
             guard.loading_started_ms = None;
             guard.crash_info = Some(CrashInfo {
@@ -1043,15 +1272,34 @@ impl ServerManager {
         app: AppHandle,
         preset_name: String,
     ) -> Result<(), String> {
+        // Prompt outside both locks so a pending decision cannot block generation or stop.
+        let (before, restart) = {
+            let guard = self.inner.lock().unwrap();
+            let active = &guard.config.active;
+            if active.preset == preset_name {
+                return Ok(());
+            }
+            (active.clone(), preset_requires_restart(guard.status))
+        };
+        if restart && !crate::launch::confirm_preset(&before.preset, &preset_name).await {
+            return Ok(());
+        }
+
         let _op = self.op_lock.lock().await;
         let was_active = {
             let mut guard = self.inner.lock().unwrap();
-            guard.config.active.preset = preset_name;
-            guard.config.save_atomic(&self.paths.config_path)?;
-            matches!(
-                guard.status,
-                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
-            )
+            let running = preset_requires_restart(guard.status);
+            if guard.config.active != before || running != restart {
+                return Err("Server state changed. Please select the preset again.".into());
+            }
+            if !guard.models.iter().any(|m| m.id == before.model && m.presets.contains(&preset_name)) {
+                return Err("This preset is no longer available.".into());
+            }
+            let mut config = guard.config.clone();
+            config.active.preset = preset_name;
+            config.save_atomic(&self.paths.config_path)?;
+            guard.config = config;
+            running
         };
 
         if was_active {
@@ -1292,6 +1540,10 @@ impl ServerManager {
             if guard.status != ServerStateKind::Ready {
                 return Err("Server must be Ready (idle) to run a speed test".to_string());
             }
+            if self.pending(&guard){return Err("Restart with saved settings before benchmarking.".into())}
+            if guard.recovered.is_some() {
+                return Err("Save the recovered settings before benchmarking this preset.".into());
+            }
             if guard.benchmark_running {
                 return Err("A speed test is already in progress".to_string());
             }
@@ -1367,16 +1619,24 @@ impl ServerManager {
         res
     }
 
-    pub async fn update_rocm_runtime(self: &Arc<Self>, app: AppHandle) -> Result<(), String> {
+    pub async fn update_rocm_runtime(self: &Arc<Self>, app: AppHandle, older:Option<String>) -> Result<(), String> {
         let _op = self.op_lock.lock().await;
 
+        let selected=if let Some(build)=older {
+            let current={
+                let g=self.inner.lock().unwrap();
+                if g.running.is_some() || g.benchmark_running{return Err("Unload the model before switching runtime.".into())}
+                g.updates.as_ref().and_then(|u|u.runtime.current_version.clone()).ok_or("Check the installed runtime first.")?
+            };
+            Some(updates::older_runtime(&build,&current).await?)
+        }else{None};
         let (was_active, asset_url, asset_name, asset_sha256, install_dir, cache_dir, cooldown_ms) = {
             let mut guard = self.inner.lock().unwrap();
             if guard.rocm_updating {
                 return Err("ROCm runtime update already in progress".to_string());
             }
 
-            let runtime = guard.updates.as_ref().map(|u| &u.runtime).ok_or_else(|| {
+            let runtime = selected.as_ref().or_else(||guard.updates.as_ref().map(|u| &u.runtime)).ok_or_else(|| {
                 "Run 'Check Now' first to discover the latest ROCm release".to_string()
             })?;
             let url = runtime.asset_url.clone().ok_or_else(|| {
@@ -1960,6 +2220,19 @@ impl ServerManager {
     }
     // --- Phase 3: Model Profile, Watchlist & Live Ergonomics Editor ---
 
+    pub fn recovered_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
+        let guard = self.inner.lock().unwrap();
+        let recovered = guard.recovered.as_ref().ok_or("Recovery session ended.")?;
+        if recovered.active != guard.config.active || recovered.active.model != model_id
+            || models::resolve_model_config(&guard.config, &guard.models, model_id).as_ref() != Some(&recovered.failed)
+        {
+            return Err("Profile has changed since recovery. Open Edit Profile to review your settings.".into());
+        }
+        let mut working = recovered.working.clone();
+        working.preset_order = working.ordered_presets();
+        Ok(working)
+    }
+
     pub fn get_model_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
         let guard = self.inner.lock().unwrap();
         models::resolve_model_config(&guard.config, &guard.models, model_id)
@@ -1970,12 +2243,47 @@ impl ServerManager {
             .ok_or_else(|| format!("Model '{}' not found", model_id))
     }
 
+    pub fn link_local_model(&self, app: &AppHandle, primary: &std::path::Path) -> Result<String, String> {
+        let id = {
+            let mut guard = self.inner.lock().unwrap();
+            let mut cfg = guard.config.clone();
+            let id = models::link_local(&mut cfg, &guard.models, &self.paths, primary)?;
+            if !guard.config.models.contains_key(&id) {
+                cfg.save_atomic(&self.paths.config_path)?;
+                guard.config = cfg;
+            }
+            let dir = self.paths.resolve_path(&guard.config.general.models_dir);
+            guard.models = models::scan_models(&dir, &guard.config, &self.paths);
+            id
+        };
+        self.emit_state(app);
+        Ok(id)
+    }
+
     pub fn save_model_profile(
         &self,
         app: &AppHandle,
         model_id: String,
         mut profile: ModelConfig,
     ) -> Result<(), String> {
+        if let Some(plan) = &profile.memory {
+            plan.validate()?;
+            if let Ok(meta) = crate::gguf::parse_gguf_file(&self.paths.resolve_path(&profile.model_path)) {
+                if let Some(limit) = meta.context_length.filter(|n| *n > 0 && plan.context > *n) {
+                    return Err(format!("This model declares a maximum of {limit} tokens. Choose a smaller window."));
+                }
+            }
+        }
+        for (name,preset) in &profile.presets {
+            preset.access.validate()?;
+            if !preset.access.absent() {
+                let mut cfg=self.config_clone();
+                cfg.active.preset=name.clone();
+                cfg.active.model=model_id.clone();
+                let mut args=assemble_server_args(&cfg,&profile,name,false,&self.paths);
+                crate::access::configure(&self.paths,&cfg,&profile,&mut args,false).map_err(|e|format!("{name}: {e}"))?;
+            }
+        }
         if profile.presets.is_empty() {
             return Err("Model must have at least one preset".to_string());
         }
@@ -1988,20 +2296,25 @@ impl ServerManager {
 
         {
             let mut guard = self.inner.lock().unwrap();
-            guard
-                .config
-                .models
-                .insert(model_id.clone(), profile.clone());
-            if guard.config.active.model == model_id
-                && !profile.presets.contains_key(&guard.config.active.preset)
-            {
-                if let Some(first_preset) = profile.preset_order.first() {
-                    guard.config.active.preset = first_preset.clone();
-                }
+            let mut next = guard.config.clone();
+            let previous = next.models.insert(model_id.clone(),profile.clone());
+            if next.active.model==model_id && !profile.presets.contains_key(&next.active.preset) {
+                next.active.preset=profile.preset_order[0].clone();
             }
-            guard.config.save_atomic(&self.paths.config_path)?;
+            next.save_atomic(&self.paths.config_path)?;
+            if let Some(old)=previous.filter(|m|m!=&profile){
+                guard.revisions.insert(0,(model_id.clone(),chrono::Local::now().format("%m-%d %H:%M:%S").to_string(),old));
+                guard.revisions.truncate(12);
+                guard.waiting=None;
+            }
+            guard.config=next;
             let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
             guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
+            if guard.recovered.as_ref().is_some_and(|r| r.active.model == model_id && profile.memory == r.working.memory &&
+                assemble_server_args(&guard.config, &profile, &r.active.preset, false, &self.paths)
+                == assemble_server_args(&guard.config, &r.working, &r.active.preset, false, &self.paths)) {
+                guard.recovered = None;
+            }
             guard.last_status_note = Some(format!("Saved profile for {}", profile.display_name));
         }
 
@@ -2079,7 +2392,7 @@ impl ServerManager {
     ) -> Result<u64, String> {
         let _op = self.op_lock.lock().await;
 
-        let (need_stop, models_dir, shard_paths, display_name) = {
+        let (need_stop, models_dir, shard_paths, display_name, external) = {
             let guard = self.inner.lock().unwrap();
             let model = guard
                 .models
@@ -2099,6 +2412,7 @@ impl ServerManager {
                 models_dir,
                 shard_paths,
                 model.display_name.clone(),
+                model.external,
             )
         };
 
@@ -2115,6 +2429,10 @@ impl ServerManager {
             .collect();
 
         let freed = tokio::task::spawn_blocking(move || {
+            // Unlink only, even when the managed folder has not been created yet.
+            if external {
+                return Ok(0);
+            }
             let root = models_dir.canonicalize().map_err(|e| e.to_string())?;
             if shard_paths
                 .iter()
@@ -2176,6 +2494,19 @@ impl ServerManager {
         Ok(freed)
     }
 
+    pub async fn prompt_storage(&self, clear: bool) -> Result<u64, String> {
+        let _lock = self.op_lock.lock().await;
+        if clear {
+            let state = self.inner.lock().unwrap();
+            if state.running.is_some() || state.benchmark_running || !matches!(state.status, ServerStateKind::Sleeping | ServerStateKind::Error) {
+                return Err("Stop llama-server before clearing saved prompts and sources.".into());
+            }
+        }
+        let paths = self.paths.clone();
+        tokio::task::spawn_blocking(move || crate::memory::storage(&paths, clear))
+            .await.map_err(|e|e.to_string())?
+    }
+
     pub fn clear_kv_cache(&self, app: &AppHandle) -> ClearCacheResult {
         let kv_dir = {
             let guard = self.inner.lock().unwrap();
@@ -2209,12 +2540,17 @@ impl ServerManager {
 
 fn parse_activity(body: &str) -> Option<(bool, String)> {
     let mut active = None;
+    let mut deferred=false;
     let mut fingerprint = String::new();
     for line in body.lines() {
         let mut fields = line.split_whitespace();
         let Some(metric) = fields.next() else { continue };
         match metric.split('{').next()? {
-            "llamacpp:requests_processing" => active = Some(fields.next()?.parse::<f64>().ok()? > 0.),
+            name @ ("llamacpp:requests_processing"|"llamacpp:requests_deferred") => {
+                let n=fields.next()?.parse::<f64>().ok()?;
+                if !n.is_finite() || n<0.0{return None}
+                if name.ends_with("processing"){active=Some(active.unwrap_or(false)||n>0.)}else{deferred|=n>0.}
+            },
             "llamacpp:tokens_predicted_total" | "llamacpp:prompt_tokens_total" => {
                 fingerprint.push_str(fields.next()?);
                 fingerprint.push('/');
@@ -2222,7 +2558,7 @@ fn parse_activity(body: &str) -> Option<(bool, String)> {
             _ => {}
         }
     }
-    Some((active?, fingerprint))
+    Some((active?||deferred, fingerprint))
 }
 
 #[cfg(test)]
@@ -2338,7 +2674,9 @@ impl ServerManager {
             .join("models")
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        if apply && !dir.canonicalize().is_ok_and(|d| d.starts_with(&root)) {
+        let managed = self.paths.resolve_path(&self.config_clone().general.models_dir);
+        if apply && (!crate::storage::is_strictly_inside_dir(&managed, &primary)
+            || !dir.canonicalize().is_ok_and(|d| d.starts_with(&root))) {
             return Err(
                 "Copy linked models into the portable models directory before updating".into(),
             );
@@ -2520,10 +2858,11 @@ fn rollback_shards() {
 // Recovery never inherits custom arguments, speculative drafts or adapters.
 fn safe_launch_args(cfg: &AppConfig, profile: &ModelConfig, paths: &PortablePaths) -> Vec<OsString> {
     let mut safe = profile.clone();
+    safe.memory = None;
     safe.presets.clear();
     safe.lora_path.clear();
     safe.extra_args.clear();
-    safe.base_args = "-fa off -c 16384 -ctk q8_0 -ctv q8_0 -ngl 99 --metrics"
+    safe.base_args = "-fa off -c 16384 -ctk q8_0 -ctv f16 -ngl 99 -np 1 --metrics"
         .split_whitespace().map(String::from).collect();
     assemble_server_args(cfg, &safe, "", false, paths)
 }
@@ -2536,14 +2875,15 @@ fn safe_launch_is_transient() {
     profile.extra_args = vec!["--spec-type".into(), "draft-mtp".into()];
     let before = profile.clone();
     let args = redact_cli_args(&safe_launch_args(&cfg, &profile, &paths)).join(" ");
-    assert!(args.contains("-fa off -c 16384 -ctk q8_0 -ctv q8_0 -ngl 99"));
+    assert!(args.contains("-fa off -c 16384 -ctk q8_0 -ctv f16 -ngl 99 -np 1"));
     assert!(!args.contains("draft-mtp"));
     assert_eq!(profile, before);
 }
 
 #[test]
 fn tray_activity_is_unknown_when_metrics_are_missing() {
-    assert_eq!(parse_activity("# HELP test\n"), None);
+    assert_eq!(parse_activity("llamacpp:requests_processing 0\nllamacpp:requests_deferred 1").unwrap().0,true);
+        assert_eq!(parse_activity("# HELP test\n"), None);
     assert_eq!(parse_activity("llamacpp:requests_processing 1\nllamacpp:tokens_predicted_total 64\n"),
         Some((true, "64/".into())));
     assert_eq!(parse_activity("llamacpp:requests_processing 0").unwrap().0, false);

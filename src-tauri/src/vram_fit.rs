@@ -29,6 +29,7 @@ pub struct VramEstimate {
     pub weights_mb: f64,
     pub mmproj_mb: f64,
     pub kv_cache_mb: f64,
+    pub ram_kv_mb: f64,
     pub overhead_mb: f64,
     pub total_mb: f64,
     pub ceiling_mb: f64,
@@ -43,6 +44,18 @@ pub struct VramEstimate {
     pub source: String,
     pub native_context_length: Option<u32>,
     pub context_warning: Option<String>,
+}
+
+impl VramEstimate {
+    pub fn place_kv_in_ram(&mut self) {
+        self.ram_kv_mb = self.kv_cache_mb;
+        self.total_mb -= self.kv_cache_mb;
+        self.kv_cache_mb = 0.0;
+        self.headroom_mb = self.ceiling_mb - self.total_mb;
+        self.status = classify_status(self.total_mb, self.ceiling_mb);
+        self.recommended_context = None;
+        self.advice = Some("KV uses system RAM. Leave room for Windows, model mapping and prompt caching.".into());
+    }
 }
 
 /// Conservative multiplier relative to f16 KV cache per tensor (K or V).
@@ -218,6 +231,7 @@ pub fn estimate_vram_with_gguf(
     };
 
     VramEstimate {
+        ram_kv_mb: 0.0,
         weights_mb,
         mmproj_mb,
         kv_cache_mb,
