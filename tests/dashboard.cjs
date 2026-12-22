@@ -49,6 +49,7 @@ function checkProfileLayout(dialog) {
           active_preset:"balanced", models:[model], gpu_conflict_watchlist:[], host:"127.0.0.1",
           port:8080, global_hotkey:"Ctrl+Alt+L", idle_unload_minutes:5, startup_mode:"dashboard",
           defender_check_dismissed:true, benchmark_history:[], best_runs:[], downloads:[], lan_api_key:""};
+        if (scale===110) { snap.status="ready"; snap.recovered=true; }
         window.restarts = 0;
         window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener(){}};
         window.__TAURI_INTERNALS__ = {
@@ -74,6 +75,8 @@ function checkProfileLayout(dialog) {
               advice:"Reduce GPU offload or choose a smaller quant.", source:"gguf_exact"
             };
             if (cmd==="get_snapshot") return snap;
+            if (cmd==="recovered_profile") return {...model,preset_order:model.presets,base_args:[],
+              extra_args:[],lora_path:"",presets:{balanced:{args:["-c","8192"],lora_path:""},creative:{args:[],lora_path:""}}};
             if (cmd==="preferences") return {ui:{accent:"#FF4D1A",scale},downloads:{
               hf_token:"",download_connections:8,download_bandwidth_mbps:0},args:[]};
             if (cmd==="restart_server") window.restarts++;
@@ -103,6 +106,15 @@ function checkProfileLayout(dialog) {
         console.log("Scale",scale,"tab",n,"overflow/bottom/document",dimensions);
         assert.ok(dimensions[0]<=2 && Math.abs(dimensions[1]-700)<=2 && dimensions[2]<=2);
         if(n===1){
+          if (scale===110) {
+            await page.getByRole("button",{name:"Review settings"}).click();
+            await page.getByText("Recovered settings",{exact:false}).waitFor();
+            await page.getByRole("button",{name:"Save profile"}).click();
+            await page.waitForFunction(()=>window.savedProfile);
+            assert.deepEqual(await page.evaluate(()=>window.savedProfile.presets.balanced.args),["-c","8192"]);
+            assert.equal(await page.evaluate(()=>window.restarts),0);
+            await page.evaluate(()=>{window.savedProfile=undefined});
+          }
           await page.getByRole("button",{name:"Launch options",exact:true}).click();
           const shell = page.getByRole("checkbox",{name:"Run commands on this PC"});
           assert.equal(await shell.isChecked(),false);

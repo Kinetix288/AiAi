@@ -19,6 +19,7 @@ pub mod models;
 pub mod paths;
 mod ports;
 mod queue;
+mod recovery;
 pub mod rocm_updater;
 pub mod server;
 pub mod single_instance;
@@ -283,6 +284,11 @@ fn cancel_hf_import(mgr: State<'_, Arc<ServerManager>>, cleanup_parts: bool) -> 
 }
 
 #[tauri::command]
+fn recovered_profile(mgr: State<'_, Arc<ServerManager>>, model_id: String) -> Result<ModelConfig, String> {
+    mgr.recovered_profile(&model_id)
+}
+
+#[tauri::command]
 fn get_model_profile(
     mgr: State<'_, Arc<ServerManager>>,
     model_id: String,
@@ -441,6 +447,7 @@ pub fn run(
             edit_queue,
             cancel_hf_import,
             get_model_profile,
+            recovered_profile,
             save_model_profile,
             preview_command,
             launch::launch_help,

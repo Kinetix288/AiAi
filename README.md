@@ -38,6 +38,14 @@ Click **Launch** if the server is stopped. Switching to a different model while 
 
 Keep the runtime's support folders beside the DLLs when preparing a portable installation. For builds that ship them, include `.kpack`, `hipblaslt` and `rocblas` with their full directory structure. A missing Tensile library can cause the first inference to fail even after the model file opens.
 
+### Automatic launch recovery
+
+After a normal launch reaches Ready, AiAi remembers working tuning values under `cache/launch-recovery`. If llama-server exits before Ready after a tuning change, AiAi retries **once**. It prefers the same preset and can use the same model’s last successful tuning for a new preset. This needs a successful launch with this build first.
+
+**Review settings** opens the working copy. **Save profile** keeps it for future launches. Cancel leaves your saved edits intact. The working copy can include model-wide memory and shared arguments. PC tools still require approval.
+
+Recovery skips identical commands and incompatible changes to custom arguments, PC tools or source retention. Snapshots are tied to the primary GGUF and server executable by path, size and modification time. Canceling a load, a port conflict, a crash after Ready, or a failed recovery does not trigger a retry. The manual fallback is still available.
+
 If the runtime reports that a quantized V cache requires Flash Attention, try **Restart with Safe Fallback**. It uses a 16,384-token context, one slot, Q8_0 keys and F16 values with Flash Attention off. Saved profiles stay intact. For normal launches with Flash Attention explicitly off, AiAi also substitutes F16 for a quantized V cache. If a driver disables Flash Attention automatically, choose F16 in the model profile.
 
 ## Launch options and PC tools
@@ -68,7 +76,7 @@ The editor compares the result with the launcher-generated arguments before acce
 
 In **Preferences > Memory & context**, select a window for the active model, save and restart the server. Performance uses 16K tokens, Balanced 32K and Long context 64K. Select up to 128K manually if the model and hardware allow it. The dashboard shows slot usage when the server reports it. An idle slot can still contain the last prompt.
 
-Each profile uses a single slot with Q8 keys, F16 values and GPU offload. System RAM for active KV can free VRAM at a large speed cost. **Restore model defaults** removes the override across presets. Recovery launches ignore memory overrides.
+Each profile uses a single slot with Q8 keys, F16 values and GPU offload. System RAM for active KV can free VRAM at a large speed cost. **Restore model defaults** removes the override across presets. Manual Safe Fallback launches ignore memory overrides.
 
 The 2 GiB RAM prompt cache and optional experimental SSD cache reuse repeated input. Neither increases the active token limit. SSD caching requires a compatible runtime and a RAM cache. The server evicts older entries at the configured disk limit. A 32 GiB limit allows growth to that size. Keep enough free space for other applications.
 

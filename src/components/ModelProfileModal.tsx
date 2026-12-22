@@ -7,7 +7,7 @@ import { LaunchOptions } from "./LaunchOptions"
 import { parseHelp, current, restriction, type Option } from "../utils/launchOptions"
 
 interface ModelProfileModalProps {
-  initialTab:"Preset"|"Model"|"Launch options"
+  initialTab:"Preset"|"Model"|"Launch options"|"Recovery"
   lan:boolean
   modelId: string;model?:DiscoveredModel;running:boolean;initialPreset:string;
   onClose: () => void;
@@ -23,7 +23,8 @@ export function ModelProfileModal({
   onClose,
   onError,
 }: ModelProfileModalProps) {
-  const [tab,setTab]=useState<string>(initialTab)
+  const reviewing=initialTab==="Recovery"
+  const [tab,setTab]=useState<string>(reviewing?"Preset":initialTab)
   const optionsOpen=tab==="Launch options"
   const original=useRef("")
   const confirm=useRef<HTMLDialogElement>(null)
@@ -118,8 +119,9 @@ export function ModelProfileModal({
 
   useEffect(() => {
     invoke<ModelProfileConfig>("get_model_profile", { modelId })
-      .then((p) => {
-        original.current=JSON.stringify(p)
+      .then(async (saved) => {
+        const p=reviewing ? await invoke<ModelProfileConfig>("recovered_profile",{modelId}) : saved
+        original.current=JSON.stringify(saved)
         setProfile(p);
         if(!p.presets[initialPreset])setPreview(p.preset_order[0]);
       })
@@ -285,6 +287,7 @@ export function ModelProfileModal({
         </div>
 
         <div className="profile-scroll" key={tab}>
+          {reviewing && <p className="profile-tip mb-3">Recovered settings · Save profile to keep these settings for future launches. Shared arguments and memory changes affect every preset. Cancel leaves your saved profile unchanged.</p>}
           {profile&&<VramFitBar compact estimate={vramEst} onFitContext={locked ? undefined : handleFitContext}/>}
           {profile&&<div className="tools">
           <details ref={commandPanel} className="editor command-editor">
@@ -445,7 +448,7 @@ export function ModelProfileModal({
           {formError ? <p role="alert" className="option-hint">{formError}</p> :
             <span>{dirty ? "Unsaved changes" : "Editing only"} · Save keeps the current session</span>}
           <button disabled={saving} onClick={requestClose}>Cancel</button>
-          {running && preview===initialPreset && <button disabled={saving} onClick={()=>ask("restart")}>Apply &amp; Restart</button>}
+          {running && !reviewing && preview===initialPreset && <button disabled={saving} onClick={()=>ask("restart")}>Apply &amp; Restart</button>}
           <button className="primary inline-flex items-center gap-2" disabled={saving||!profile} onClick={()=>handleSave()}>
             <Save size={15}/>{saving?"Saving…":"Save profile"}
           </button>

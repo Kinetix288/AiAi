@@ -101,7 +101,7 @@ export default function App() {
   );
 
   // Phase 3 states
-  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options">("Preset")
+  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options"|"Recovery">("Preset")
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [idleInput, setIdleInput] = useState("25");
@@ -820,7 +820,19 @@ export default function App() {
               )}
 
             {/* Predicted memory remains visible before launch. */}
-            {vramEstimate && (
+            {snap.recovered && (
+              <div className="recovery-notice" role="status">
+                <div>
+                  <strong>Running with last working settings</strong>
+                  <p>The saved settings failed to load. Review the working copy before saving it for future launches.</p>
+                </div>
+                <button className="action" disabled={!!busyAction || snap.rocm_updating}
+                  onClick={()=>{setProfileTab("Recovery"); setEditingModelId(snap.active_model_id)}}>
+                  Review settings
+                </button>
+              </div>
+            )}
+            {vramEstimate && !snap.recovered && (
               <VramFitBar
                 compact
                 estimate={vramEstimate}

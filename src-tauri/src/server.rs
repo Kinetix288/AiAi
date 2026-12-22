@@ -23,6 +23,7 @@ use crate::icons::ServerStateKind;
 use crate::logs::{self, LogPair, LogTailChunk};
 use crate::models::{self, DiscoveredModel};
 use crate::paths::PortablePaths;
+use crate::recovery::Checkpoint;
 use crate::rocm_updater::{self, RocmUpdateProgress};
 use crate::storage::{self, ClearCacheResult, StorageOverview};
 use crate::telemetry::{self, TelemetrySnapshot};
@@ -60,6 +61,7 @@ pub struct ServerSnapshot {
     pub autostart_enabled: bool,
     pub loading_started_ms: Option<u64>,
     pub crash_info: Option<CrashInfo>,
+    pub recovered: bool,
     pub models: Vec<DiscoveredModel>,
     pub updates: Option<UpdateCheckResult>,
     pub updates_checking: bool,
@@ -80,7 +82,20 @@ struct RunningProcess {
     job: JobGuard,
 }
 
+struct Recovery {
+    active: crate::config::ActiveConfig,
+    failed: ModelConfig,
+    working: ModelConfig,
+}
+
+struct Attempt {
+    active: crate::config::ActiveConfig,
+    profile: ModelConfig,
+    checkpoint: Checkpoint,
+}
+
 struct InnerState {
+    recovered: Option<Recovery>,
     config: AppConfig,
     models: Vec<DiscoveredModel>,
     status: ServerStateKind,
@@ -348,6 +363,7 @@ impl ServerManager {
             is_quitting: Arc::new(AtomicBool::new(false)),
             op_lock: Mutex::new(()),
             inner: StdMutex::new(InnerState {
+                recovered: None,
                 config,
                 models: discovered,
                 status: ServerStateKind::Sleeping,
@@ -416,6 +432,7 @@ impl ServerManager {
             autostart_enabled,
             loading_started_ms: guard.loading_started_ms,
             crash_info: guard.crash_info.clone(),
+            recovered: guard.recovered.is_some(),
             models: guard.models.clone(),
             updates: guard.updates.clone(),
             updates_checking: guard.updates_checking,
@@ -454,6 +471,7 @@ impl ServerManager {
         let (cancel_tx, running_arc) = {
             let mut guard = self.inner.lock().unwrap();
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            guard.recovered = None;
             (guard.active_cancel.take(), guard.running.take())
         };
 
@@ -486,6 +504,7 @@ impl ServerManager {
         let (cancel_tx, running_arc) = {
             let mut guard = self.inner.lock().unwrap();
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
+            guard.recovered = None;
             (guard.active_cancel.take(), guard.running.take())
         };
 
@@ -537,6 +556,16 @@ impl ServerManager {
         open_browser_on_ready: bool,
         use_fallback: bool,
     ) -> Result<(), String> {
+        self.launch_locked(app, open_browser_on_ready, use_fallback, None).await
+    }
+
+    async fn launch_locked(
+        self: &Arc<Self>,
+        app: AppHandle,
+        open_browser_on_ready: bool,
+        use_fallback: bool,
+        recovery: Option<Recovery>,
+    ) -> Result<(), String> {
         // Stop any existing server and await full exit first
         self.stop_internal().await;
 
@@ -559,7 +588,9 @@ impl ServerManager {
             guard.status = ServerStateKind::Loading;
             guard.loading_started_ms = Some(now_epoch_ms());
             guard.crash_info = None;
-            guard.last_status_note = if use_fallback {
+            guard.last_status_note = if recovery.is_some() {
+                Some("Launch failed. Trying the last working settings once.".into())
+            } else if use_fallback {
                 Some("Starting with Safe Fallback flags".to_string())
             } else {
                 None
@@ -590,11 +621,21 @@ impl ServerManager {
             }
         };
 
+        let model_cfg = if let Some(retry) = &recovery {
+            if retry.active != cfg.active || retry.failed != model_cfg {
+                return Err("Settings changed during recovery. Launch again.".into());
+            }
+            retry.working.clone()
+        } else {
+            model_cfg
+        };
+
         if let Some(message) = crate::ports::conflict(&cfg.network.host, cfg.network.port) {
             {
                 let mut g = self.inner.lock().unwrap();
                 g.status = ServerStateKind::Error;
                 g.loading_started_ms = None;
+                g.last_status_note = None;
                 g.crash_info = Some(CrashInfo {
                     port_conflict: true, message: message.clone(), exit_code: None, stderr_tail: vec![],
                 });
@@ -691,6 +732,21 @@ impl ServerManager {
             cmd.current_dir(parent);
         }
 
+        if self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("Launcher is closing.".into());
+        }
+        if recovery.is_some() && self.inner.lock().unwrap().config != cfg {
+            return Err("Settings changed while preparing recovery. Launch again.".into());
+        }
+        let attempt = if use_fallback || recovery.is_some() {
+            None
+        } else {
+            Checkpoint::new(&self.paths, &cfg, &model_cfg).map(|checkpoint| Attempt {
+                active: cfg.active.clone(),
+                profile: model_cfg,
+                checkpoint,
+            })
+        };
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -724,6 +780,9 @@ impl ServerManager {
 
         let run_id = {
             let mut guard = self.inner.lock().unwrap();
+            if self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("Launcher is closing.".into());
+            }
             guard.active_run_id = guard.active_run_id.wrapping_add(1);
             guard.active_cancel = Some(cancel_tx);
             guard.running = Some(Arc::clone(&proc_arc));
@@ -750,6 +809,8 @@ impl ServerManager {
                 browser_cfg,
                 err_path,
                 open_browser_on_ready,
+                attempt,
+                recovery,
             )
             .await;
         });
@@ -769,6 +830,8 @@ impl ServerManager {
         browser_cfg: crate::config::BrowserConfig,
         err_path: PathBuf,
         open_browser_on_ready: bool,
+        attempt: Option<Attempt>,
+        recovery: Option<Recovery>,
     ) {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(1200))
@@ -777,42 +840,44 @@ impl ServerManager {
 
         let health_url = format!("http://127.0.0.1:{}/health", port);
 
-        // Phase A: Poll /health every 250 ms until HTTP 200
+        // A retry is only eligible before the first successful health check.
+        let mut healthy = false;
         loop {
             if *cancel_rx.borrow() {
                 return;
             }
-
             if let Some(exit_code) = Self::check_child_exited(&proc_arc) {
+                if let Some(failed) = attempt {
+                    if self.retry_startup(&app, run_id, failed, open_browser_on_ready).await {
+                        return;
+                    }
+                }
                 self.handle_unexpected_exit(&app, run_id, exit_code, &err_path);
                 return;
+            }
+            if healthy {
+                break;
             }
 
             let mut req = client.get(&health_url);
             if let Some(ref k) = api_key {
                 req = req.bearer_auth(k);
             }
-
-            let healthy = match req.send().await {
-                Ok(resp) => resp.status().is_success(),
-                Err(_) => false,
-            };
-
-            if healthy {
-                break;
-            }
-
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-                _ = cancel_rx.changed() => {
-                    if *cancel_rx.borrow() {
-                        return;
-                    }
+            healthy = req.send().await.is_ok_and(|r| r.status().is_success());
+            if !healthy {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = cancel_rx.changed() => return,
                 }
             }
         }
 
-        // Transition to Ready
+        // Serialize checkpoint writes with launches, without holding the snapshot mutex for disk I/O.
+        let op = self.op_lock.lock().await;
+        if self.inner.lock().unwrap().active_run_id != run_id {
+            return;
+        }
+        let cache_failed = attempt.is_some_and(|success| success.checkpoint.save(&self.paths).is_none());
         let should_trigger_updates = {
             let mut guard = self.inner.lock().unwrap();
             if guard.active_run_id != run_id {
@@ -826,6 +891,13 @@ impl ServerManager {
                 }
                 Self::send_toast(&app, "AIAI Launcher", "Model ready");
             }
+            if cache_failed {
+                guard.last_status_note = Some("Ready. Could not save recovery settings.".into());
+            }
+            if recovery.is_some() {
+                guard.last_status_note = None;
+                guard.recovered = recovery;
+            }
             guard.status = ServerStateKind::Ready;
             guard.loading_started_ms = None;
             guard.crash_info = None;
@@ -836,6 +908,7 @@ impl ServerManager {
             trigger
         };
 
+        drop(op);
         self.emit_state(&app);
 
         if open_browser_on_ready {
@@ -935,6 +1008,43 @@ impl ServerManager {
         }
     }
 
+    // Box the single retry to break the launch -> supervisor -> launch future cycle.
+    fn retry_startup<'a>(
+        self: &'a Arc<Self>, app: &'a AppHandle, run_id: u64, failed: Attempt, open: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            let _op = self.op_lock.lock().await;
+            let cfg = {
+                let guard = self.inner.lock().unwrap();
+                if guard.active_run_id != run_id || self.is_quitting.load(std::sync::atomic::Ordering::SeqCst) {
+                    return true; // Stop, Quit, or a newer launch already won.
+                }
+                if guard.config.active != failed.active || guard.rocm_updating
+                    || models::resolve_model_config(&guard.config, &guard.models, &failed.active.model).as_ref() != Some(&failed.profile)
+                {
+                    return false;
+                }
+                guard.config.clone()
+            };
+            let Some(working) = failed.checkpoint.previous(&self.paths, &cfg, &failed.profile) else {
+                return false;
+            };
+            let args = |p: &ModelConfig| assemble_server_args(&cfg, p, &failed.active.preset, false, &self.paths);
+            if args(&working) == args(&failed.profile) {
+                return false;
+            }
+            self.inner.lock().unwrap().last_exit_instant = Some(Instant::now());
+            let retry = Recovery { active: failed.active, failed: failed.profile, working };
+            if let Err(message) = self.launch_locked(app.clone(), open, false, Some(retry)).await {
+                let loading = self.inner.lock().unwrap().status == ServerStateKind::Loading;
+                if loading {
+                    self.set_error_state(app, None, message, vec![]);
+                }
+            }
+            true
+        })
+    }
+
     fn check_child_exited(proc_arc: &Arc<StdMutex<Option<RunningProcess>>>) -> Option<Option<i32>> {
         let mut guard = proc_arc.lock().unwrap();
         let proc = guard.as_mut()?;
@@ -973,6 +1083,8 @@ impl ServerManager {
             guard.running = None;
             guard.active_cancel = None;
             guard.last_exit_instant = Some(Instant::now());
+            guard.recovered = None;
+            guard.last_status_note = None;
             guard.status = ServerStateKind::Error;
             guard.loading_started_ms = None;
             guard.crash_info = Some(CrashInfo {
@@ -1003,6 +1115,8 @@ impl ServerManager {
     ) {
         {
             let mut guard = self.inner.lock().unwrap();
+            guard.recovered = None;
+            guard.last_status_note = None;
             guard.status = ServerStateKind::Error;
             guard.loading_started_ms = None;
             guard.crash_info = Some(CrashInfo {
@@ -1358,6 +1472,9 @@ impl ServerManager {
             let mut guard = self.inner.lock().unwrap();
             if guard.status != ServerStateKind::Ready {
                 return Err("Server must be Ready (idle) to run a speed test".to_string());
+            }
+            if guard.recovered.is_some() {
+                return Err("Save the recovered settings before benchmarking this preset.".into());
             }
             if guard.benchmark_running {
                 return Err("A speed test is already in progress".to_string());
@@ -2027,6 +2144,19 @@ impl ServerManager {
     }
     // --- Phase 3: Model Profile, Watchlist & Live Ergonomics Editor ---
 
+    pub fn recovered_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
+        let guard = self.inner.lock().unwrap();
+        let recovered = guard.recovered.as_ref().ok_or("Recovery session ended.")?;
+        if recovered.active != guard.config.active || recovered.active.model != model_id
+            || models::resolve_model_config(&guard.config, &guard.models, model_id).as_ref() != Some(&recovered.failed)
+        {
+            return Err("Profile has changed since recovery. Open Edit Profile to review your settings.".into());
+        }
+        let mut working = recovered.working.clone();
+        working.preset_order = working.ordered_presets();
+        Ok(working)
+    }
+
     pub fn get_model_profile(&self, model_id: &str) -> Result<ModelConfig, String> {
         let guard = self.inner.lock().unwrap();
         models::resolve_model_config(&guard.config, &guard.models, model_id)
@@ -2094,6 +2224,11 @@ impl ServerManager {
             guard.config.save_atomic(&self.paths.config_path)?;
             let models_dir = self.paths.resolve_path(&guard.config.general.models_dir);
             guard.models = models::scan_models(&models_dir, &guard.config, &self.paths);
+            if guard.recovered.as_ref().is_some_and(|r| r.active.model == model_id && profile.memory == r.working.memory &&
+                assemble_server_args(&guard.config, &profile, &r.active.preset, false, &self.paths)
+                == assemble_server_args(&guard.config, &r.working, &r.active.preset, false, &self.paths)) {
+                guard.recovered = None;
+            }
             guard.last_status_note = Some(format!("Saved profile for {}", profile.display_name));
         }
 

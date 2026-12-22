@@ -291,4 +291,5 @@ export interface ServerSnapshot {
   active_log_out: string | null;
   active_log_err: string | null;
   last_status_note: string | null;
+  recovered: boolean;
 }

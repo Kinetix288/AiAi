@@ -289,3 +289,12 @@ progress::-webkit-progress-value {background:var(--accent)}
 .option-row:has(input:disabled) label {color:var(--secondary);cursor:default}
 .option-row small {display:block}
 .launch-options :focus-visible {outline:1px solid var(--accent);outline-offset:2px}
+
+.recovery-notice {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;
+  padding:14px 16px;border:1px solid var(--edge);border-radius:var(--radius);
+  background:var(--well);font-size:13px
+}
+.recovery-notice>div {flex:1 1 270px}
+.recovery-notice strong {color:var(--warn);font-weight:600}
+.recovery-notice p {margin-top:4px;color:var(--secondary)}

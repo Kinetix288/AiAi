@@ -2,6 +2,13 @@
 
 ## Current State & Resume Pointer
 
+### Automatic launch recovery, 2026-12-22
+
+- **Branch** `feat/searxng-mcp`. The previous preset confirmation build was verified installed on both copies before this change. A successful normal launch now records validated tuning values in `cache/launch-recovery`. Start the model once and wait for Ready to create a checkpoint. Only an early exit before Ready can trigger one retry. Recovered and manual Safe Fallback launches cannot retry or replace the checkpoint. Prefer the same preset, otherwise try the same model's last working tuning with compatible non-tuning arguments. PC tools require fresh approval. See README for exclusions.
+- **Workflow** Dashboard > Review settings opens the recovered working copy. Save profile to retain it without restarting. Cancel preserves the saved experiment. No profile is silently overwritten. A deliberate stop, an identical command or a different model/runtime identity cannot trigger a retry.
+- **Pending install** The paired installer hit EPERM creating its temporary file under `E:\AiAI launcher`. Both installed hashes stayed at 578B9C8F. After quitting from the tray, run `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` from user PowerShell. Check `npm.cmd run check:pair` for 8,638,976 bytes and SHA-256 `DC9145AE8DCE63464EBF2E4CB1CF79AFB89E8AE407F28B6C8D57D49C8C133D56`. Protected live hash unchanged.
+- **Verified** TypeScript, Vite, optimized Windows build, 13 Node tests, and mocked recovery review/save at 1340 and 820 px passed. Rust 104/105 including five new recovery tests. Existing Windows junction test failed at mklink /J. A real failure and retry with a loaded GGUF still needs verification. No main merge, installer or tag.
+
 ### Preset restart confirmation and profile editing, 2026-12-22
 
 - **Branch** `feat/searxng-mcp`. Preset changes from Dashboard, palette and tray ask for confirmation before interrupting an active server, defaulting to No. Selecting the current preset does nothing. Sleeping or stopped servers keep the choice for next launch. Server state is checked again after the prompt.
