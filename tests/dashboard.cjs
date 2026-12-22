@@ -60,6 +60,7 @@ function checkProfileLayout(dialog) {
               window.linked = args;
               return "external-gguf";
             }
+            if (cmd==="switch_preset") window.presetChanged=true;
             if (cmd==="switch_model") window.selected = args.modelId;
             if (cmd==="launch_help") return [
               "--tools TOOL1,TOOL2,...".padEnd(40)+"available tools: read_file, exec_shell_command, write_file",
@@ -128,8 +129,16 @@ function checkProfileLayout(dialog) {
         if(n===2){
           await page.getByText("Link HF Repo",{exact:true}).click();
           await page.waitForSelector('[aria-label="Model profile"]');
+          const profile = page.locator('[aria-label="Model profile"]');
+          await profile.getByPlaceholder("owner/repo").waitFor();
+          await profile.getByRole("button",{name:"Preset",exact:true}).click();
+          await profile.getByLabel("Preview preset").selectOption("creative");
+          await profile.getByLabel("Preview preset").selectOption("balanced");
+          assert.equal(await page.evaluate(()=>window.presetChanged),undefined);
           await page.getByText("Duplicate Preset",{exact:true}).first().click();
-          await page.waitForSelector("text=balanced_copy");
+          await page.waitForFunction(()=>document.querySelector('[aria-label="Preview preset"]').value==="balanced_copy");
+          await profile.getByText("Cancel",{exact:true}).click();
+          await profile.getByText("Keep editing").click();
           await page.locator(".command-editor summary").click();
           const line = page.getByLabel("Command Preview",{exact:true});
           await page.waitForFunction(()=>document.querySelector(".command-editor textarea")?.value.includes("8080"));

@@ -70,6 +70,34 @@ pub fn tool_policy(args: &[OsString]) -> Result<bool, String> {
 }
 
 #[cfg(windows)]
+pub async fn confirm_preset(from: &str, to: &str) -> bool {
+    use windows::{
+        core::{w, HSTRING},
+        Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
+        },
+    };
+    let message = format!(
+        "Switch from {from:?} to {to:?} and restart llama-server?\n\nThis interrupts any response in progress and reloads the model. Choose No to keep the current session."
+    );
+    tokio::task::spawn_blocking(move || unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            w!("AiAi - Confirm preset change"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        ) == IDYES
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub async fn confirm_preset(_: &str, _: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
 pub async fn confirm_tools() -> bool {
     use windows::{
         core::w,

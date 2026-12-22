@@ -101,7 +101,7 @@ export default function App() {
   );
 
   // Phase 3 states
-  const [showLaunchOptions,setShowLaunchOptions] = useState(false)
+  const [profileTab,setProfileTab] = useState<"Model"|"Preset"|"Launch options">("Preset")
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [hotkeyInput, setHotkeyInput] = useState("");
   const [idleInput, setIdleInput] = useState("25");
@@ -428,7 +428,10 @@ export default function App() {
       if (e.defaultPrevented || e.isComposing || e.repeat || !snap) return;
       if (document.querySelector('[aria-label="Commands"]')) return;
       if (e.key === "Escape") {
-        if (editingModelId) setEditingModelId(null);
+        if (editingModelId) {
+          if (!document.querySelector("dialog[open]"))
+            document.querySelector<HTMLButtonElement>('[aria-label="Model profile"] [aria-label="Close modal"]')?.click()
+        }
         else if (showAppPicker) setShowAppPicker(false);
         else if (confirmRocmUpdate) setConfirmRocmUpdate(false);
         return;
@@ -746,7 +749,7 @@ export default function App() {
                 <div className="launch-actions">
                   <button type="button" className="link-action"
                     disabled={!snap.active_model_id || !!busyAction || snap.rocm_updating}
-                    onClick={()=>{setShowLaunchOptions(true); setEditingModelId(snap.active_model_id)}}>
+                    onClick={()=>{setProfileTab("Launch options"); setEditingModelId(snap.active_model_id)}}>
                     Launch options
                   </button>
                   <button type="button" className="link-action"
@@ -1033,7 +1036,7 @@ export default function App() {
                 invoke("switch_model", { modelId })
               )
             }
-            onEditModel={(modelId) => {setShowLaunchOptions(false);setEditingModelId(modelId)}}
+            onEditModel={(modelId,tab="Preset") => {setProfileTab(tab);setEditingModelId(modelId)}}
             onError={handleError}
             refreshSignal={storageRefreshSignal}
           />
@@ -1603,11 +1606,11 @@ export default function App() {
           </div>
         )}
       </main>
-      <CommandPalette snap={snap} tabs={TABS.map(t => t.id)} jump={id => setActiveTab(id as TabId)} error={handleError} />
+      {!editingModelId && <CommandPalette snap={snap} tabs={TABS.map(t => t.id)} jump={id => setActiveTab(id as TabId)} error={handleError} />}
 
       {editingModelId && (
         <ModelProfileModal
-          startWithOptions={showLaunchOptions} lan={snap.lan_mode}
+          initialTab={profileTab} lan={snap.lan_mode}
           modelId={editingModelId} model={snap.models.find(m=>m.id===editingModelId)} running={snap.active_model_id===editingModelId&&["ready","generating","loading"].includes(snap.status)} initialPreset={snap.active_preset}
           onClose={() => setEditingModelId(null)}
           onError={handleError}

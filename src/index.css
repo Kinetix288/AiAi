@@ -189,7 +189,33 @@ progress::-webkit-progress-value {background:var(--accent)}
 .profile-scroll {min-height:0;overflow:auto;padding:16px 22px 22px;scrollbar-gutter:stable}
 .profile-scroll .tools select {margin-block:8px;max-width:100%}
 .profile-scroll .tools>.editor {margin-bottom:10px}
-.profile-fields {padding:0;margin:6px 0 0;border:0}
+.profile-head,.profile-footer {padding:10px 22px 14px;background:var(--well)}
+.profile-head {border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.profile-head select {margin-left:10px;width:clamp(115px,20vw,210px)}
+.profile-dialog h3,.profile-confirm h3 {font-weight:600;color:var(--ink);font-size:15px}
+.profile-scroll>.fit-panel {margin-bottom:14px}
+.profile-fields,.preset-pane {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;font-size:13px}
+.profile-fields {padding:0;margin:14px 0 0;border:0}
+.profile-tip {font-size:12px;color:var(--secondary);line-height:1.55}
+.profile-footer {display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding-block:14px}
+.profile-footer>:first-child {margin-right:auto;font-size:12px;color:var(--secondary);max-height:60px;overflow:auto}
+.profile-footer .option-hint {color:var(--warn)}
+.profile-confirm {margin:auto;width:min(410px,90%);padding:22px;border-radius:12px;color:var(--ink);background:var(--panel);border:1px solid var(--edge)}
+.profile-confirm p {margin:10px 0 16px;color:var(--secondary)}
+.profile-confirm::backdrop {background:#0009}
+.flag-editor {background:var(--panel)}
+.flag-editor .slider {align-items:center;margin:14px 0;grid-template-columns:112px minmax(0,1fr) 64px}
+.flag-editor .slider input {min-width:0;width:100%;height:16px}
+.flag-editor .value {color:var(--secondary);font-variant-numeric:tabular-nums;text-align:right}
+.flag-group {border-top:1px solid var(--line);padding:12px 0 0;margin-top:12px}
+.flag-group:not([open])>summary {margin:0;color:var(--body)}
+.flag-checks {display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-block:14px}
+.flag-checks label {display:flex;align-items:center;gap:8px}
+@container(max-width:700px) {
+  .profile-footer {flex-wrap:wrap;justify-content:flex-end}
+  .profile-footer>:first-child {flex-basis:100%}
+  .profile-head,.profile-footer,.profile-scroll {padding-inline:14px}
+}
 .profile-dialog>div:last-child button {flex-shrink:0}
 @container (max-width:1020px) {
   .workspace {padding:20px;--gap:12px;--inset:16px}

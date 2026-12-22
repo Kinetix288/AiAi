@@ -7,7 +7,7 @@ import { LaunchOptions } from "./LaunchOptions"
 import { parseHelp, current, restriction, type Option } from "../utils/launchOptions"
 
 interface ModelProfileModalProps {
-  startWithOptions:boolean
+  initialTab:"Preset"|"Model"|"Launch options"
   lan:boolean
   modelId: string;model?:DiscoveredModel;running:boolean;initialPreset:string;
   onClose: () => void;
@@ -19,11 +19,16 @@ import { VisualFlagEditor } from "./VisualFlagEditor";
 import { VramFitBar } from "./VramFitBar";
 import type { DiscoveredModel, VramEstimate } from "../types";
 export function ModelProfileModal({
-  modelId,model,running,initialPreset,startWithOptions,lan,
+  modelId,model,running,initialPreset,initialTab,lan,
   onClose,
   onError,
 }: ModelProfileModalProps) {
-  const [optionsOpen,setOptionsOpen]=useState(startWithOptions)
+  const [tab,setTab]=useState<string>(initialTab)
+  const optionsOpen=tab==="Launch options"
+  const original=useRef("")
+  const confirm=useRef<HTMLDialogElement>(null)
+  const [decision,ask]=useState<"discard"|"restart"|"remove"|null>(null)
+  useEffect(()=>{ if(decision) confirm.current?.showModal() },[decision])
   const [options,setOptions]=useState<Option[]>([])
   const [optionsError,setOptionsError]=useState("")
   const [formError,setFormError]=useState("")
@@ -114,6 +119,7 @@ export function ModelProfileModal({
   useEffect(() => {
     invoke<ModelProfileConfig>("get_model_profile", { modelId })
       .then((p) => {
+        original.current=JSON.stringify(p)
         setProfile(p);
         if(!p.presets[initialPreset])setPreview(p.preset_order[0]);
       })
@@ -152,7 +158,12 @@ export function ModelProfileModal({
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, "_");
-    if (!key || profile.presets[key]) return;
+    if (!key || profile.presets[key]) {
+      setFormError("Enter a unique preset name.")
+      return
+    }
+    setFormError("")
+    setPreview(key)
     setProfile({
       ...profile,
       preset_order: [...profile.preset_order, key],
@@ -224,7 +235,7 @@ export function ModelProfileModal({
         const hit=current(updated,key,opt)
         if(hit && (!hit.value.trim() || opt.value==="START END" && !/^\d+\s+\d+$/.test(hit.value))) {
           setPreview(key)
-          setOptionsOpen(true)
+          setTab("Launch options")
           setFormError("In "+key+", supply "+opt.value+" for "+opt.flag+" or uncheck it.")
           return
         }
@@ -234,6 +245,7 @@ export function ModelProfileModal({
         return
       }
       await invoke("save_model_profile",{modelId,profile:updated})
+      original.current=JSON.stringify(updated)
       if(restart)await invoke("restart_server")
       onClose();
     } catch (err) {
@@ -243,36 +255,38 @@ export function ModelProfileModal({
     }
   }
 
+  const dirty=!!draft || (!!profile && JSON.stringify(profile)!==original.current)
+  const locked=!!draft || saving
+  function requestClose(){
+    if(!saving) dirty ? ask("discard") : onClose()
+  }
+
   return (
     <div role="dialog" aria-modal="true" aria-label="Model profile" className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6">
       <div className="profile-dialog rounded-2xl bg-[var(--canvas)] border border-[var(--edge)] shadow-2xl overflow-hidden">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between gap-3 px-6 py-4 bg-[var(--well)] border-b border-[var(--line)]">
-          <div>
-            <h2 className="text-[16px] font-semibold text-[var(--ink)]">
-              Model profile
-            </h2>
-            <p className="text-[13px] text-[var(--secondary)] mt-0.5 break-all">
-              {modelId}
-            </p>
+        <div className="profile-head">
+          <div className="flex items-center gap-3">
+            <h2 className="font-semibold shrink-0">Model profile</h2>
+            <span className="truncate text-[var(--secondary)]" title={modelId}>{model?.display_name || modelId}</span>
+            <button disabled={saving} onClick={requestClose} aria-label="Close modal" className="ml-auto p-2"><X size={16}/></button>
           </div>
-          <div className="segments shrink-0">
-            <button disabled={!!draft||saving} aria-pressed={!optionsOpen} onClick={()=>setOptionsOpen(false)}>Profile</button>
-            <button disabled={!!draft||saving} aria-pressed={optionsOpen} onClick={()=>setOptionsOpen(true)}>Launch options</button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="segments">
+              {["Preset","Model","Launch options"].map(t=>
+                <button key={t} disabled={locked} aria-pressed={tab===t} onClick={()=>setTab(t)}>{t}</button>)}
+            </div>
+            {profile && <label className="tools">Editing
+              <select disabled={locked} aria-label="Preview preset" value={preview}
+                onChange={e=>{setPreview(e.target.value);setFormError("")}}>
+                {profile.preset_order.map(k=><option key={k} value={k}>{k}</option>)}
+              </select>
+            </label>}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="w-9 h-9 rounded-lg hover:bg-[var(--panel)] text-[var(--secondary)] hover:text-[var(--ink)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
-        <div className="profile-scroll" key={String(optionsOpen)}>
-          {profile&&<div><VramFitBar compact estimate={vramEst} onFitContext={draft || saving ? undefined : handleFitContext}/></div>}
-          {profile&&<div className="tools">Preset <select disabled={!!draft || saving} aria-label="Preview preset" value={preview} onChange={e=>setPreview(e.target.value)}>{profile.preset_order.map(k=><option key={k}>{k}</option>)}</select>
+        <div className="profile-scroll" key={tab}>
+          {profile&&<VramFitBar compact estimate={vramEst} onFitContext={locked ? undefined : handleFitContext}/>}
+          {profile&&<div className="tools">
           <details ref={commandPanel} className="editor command-editor">
             <summary>Command preview · Edit startup command{draft ? " · Unsaved edits" : ""}</summary>
             <textarea aria-label="Command Preview" className="w-full font-mono text-xs mt-2" rows={4} spellCheck={false}
@@ -293,21 +307,21 @@ export function ModelProfileModal({
               <button disabled={!command.length || !!draft} onClick={()=>navigator.clipboard.writeText(formatCommand(command))}>Copy Command</button>
             </div>
           </details>
-          {running&&preview===initialPreset&&<button disabled={saving} onClick={()=>handleSave(true)}>Apply &amp; Restart</button>}
-          {running&&preview!==initialPreset&&<small>Save, then select {preview} on the dashboard to run this preset.</small>}</div>}
+          </div>}
         {!profile ? (
           <div className="p-6 text-[13px] text-[var(--secondary)]">
             Loading model profile...
           </div>
         ) : (
-          <fieldset disabled={!!draft || saving} className="min-w-0 flex flex-col gap-4 profile-fields text-[13px]">
+          <fieldset disabled={!!draft || saving} className="profile-fields">
+            {profile.memory && <p className="profile-tip">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
             {optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
               !options.length ? <p role="status">Reading options from your llama-server…</p> :
-              <LaunchOptions profile={profile} preset={preview} options={options} lan={lan} running={running}
-                change={p=>{setFormError("");setProfile(p)}}/> : <>
+              <LaunchOptions key={preview} profile={profile} preset={preview} options={options} lan={lan} running={running}
+                change={p=>{setFormError("");setProfile(p)}}/> : tab==="Model" ? <>
             <label className="flex flex-col gap-1.5">
               <span className="text-[12px] font-bold text-[var(--secondary)]">
-                Display Name
+                Display name · shared across all presets
               </span>
               <input
                 type="text"
@@ -321,9 +335,8 @@ export function ModelProfileModal({
 
 <div className="tools row"><label>Note <input value={profile.note} maxLength={120} onChange={e=>setProfile({...profile,note:e.target.value})}/></label>
 <label>HF repo <input placeholder="owner/repo" value={profile.hf_repo} onChange={e=>setProfile({...profile,hf_repo:e.target.value})}/></label></div>
-{profile.memory && <p className="setting-label">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
-<VisualFlagEditor label="Base arguments" model={model} args={profile.base_args} change={base_args=>setProfile({...profile,base_args})}/>
-<VisualFlagEditor label="Extra arguments" model={model} args={profile.extra_args} change={extra_args=>setProfile({...profile,extra_args})}/>
+<VisualFlagEditor label="Base arguments" model={model} managed={!!profile.memory} args={profile.base_args} change={base_args=>setProfile({...profile,base_args})}/>
+<VisualFlagEditor label="Extra arguments" model={model} managed={!!profile.memory} args={profile.extra_args} change={extra_args=>setProfile({...profile,extra_args})}/>
 
 
             <div className="flex flex-col gap-1.5">
@@ -351,12 +364,20 @@ export function ModelProfileModal({
               </div>
             </div>
 
-            <div className="pt-4 border-t border-[var(--line)] flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12px] font-bold text-[var(--secondary)]">
-                  Presets ({Object.keys(profile.presets).length})
-                </span>
-                <div className="flex items-center gap-2">
+            </> : profile.preset_order.map((key,index)=>{
+              if(key!==preview)return null
+              const preset=profile.presets[key]
+              return <div key={key} className="preset-pane">
+                <div className="tools flex flex-wrap gap-2 justify-between items-center">
+                  <h3>{key} <small> · {index+1} of {profile.preset_order.length}</small></h3>
+                  <button onClick={()=>duplicate(key)}>Duplicate Preset</button>
+                </div>
+                <VisualFlagEditor model={model} label="Response settings" expanded managed={!!profile.memory}
+                  args={preset.args} change={args=>setProfile({...profile,presets:{...profile.presets,[key]:{...preset,args}}})}/>
+                <details className="editor">
+                  <summary>Manage presets &amp; LoRA</summary>
+                  <div className="flex flex-wrap gap-2 items-center">
+                  <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={newPresetName}
@@ -373,36 +394,21 @@ export function ModelProfileModal({
                     Add
                   </button>
                 </div>
-              </div>
-
-              {profile.preset_order.map((key, index) => {
-                const preset = profile.presets[key];
-                return (
-                <div
-                  key={key}
-                  className="rounded-lg bg-[var(--well)] border border-[var(--line)] p-3.5 flex flex-col gap-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between">
-                    <span className="text-[13px] font-semibold text-[var(--accent)]">
-                      {key}
-                    </span>
                     <div className="tools row ml-auto">
-                      <button onClick={() => duplicate(key)}>Duplicate Preset</button>
                       <button disabled={index === 0} onClick={() => move(index, -1)}>Move Up</button>
                       <button disabled={index === profile.preset_order.length - 1} onClick={() => move(index, 1)}>Move Down</button>
                     </div>
                     {Object.keys(profile.presets).length > 1 && (
                       <button
                         type="button"
-                        onClick={() => handleRemovePreset(key)}
+                        disabled={running && key===initialPreset} onClick={() => ask("remove")}
                         className="w-8 h-8 rounded-lg hover:bg-[var(--danger)]/20 text-[var(--secondary)] hover:text-[var(--danger)] inline-flex items-center justify-center cursor-pointer"
-                        title="Remove preset"
+                        aria-label="Remove preset" title={running && key===initialPreset ? "Switch away before removing a running preset" : "Remove preset"}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     )}
                   </div>
-<VisualFlagEditor model={model} label={key+" arguments"} args={preset.args} change={args=>{setPreview(key);setProfile({...profile,presets:{...profile.presets,[key]:{...preset,args}}})}}/>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -427,35 +433,38 @@ export function ModelProfileModal({
                       Browse
                     </button>
                   </div>
-                </div>
-              ); })}
-            </div>
-            </>}
+
+                </details>
+              </div>
+            })}
           </fieldset>
         )}
 
         </div>
-        {/* Modal Footer */}
-        <div className="px-6 py-4 bg-[var(--well)] border-t border-[var(--line)] flex items-center justify-end gap-3">
-          {formError && <p role="alert" className="option-hint mr-auto min-w-0 max-h-16 overflow-auto">{formError}</p>}
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-[40px] px-4 rounded-lg bg-[var(--panel)] border border-[var(--line)] hover:border-[var(--edge)] text-[13px] font-medium text-[var(--ink)] cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={()=>handleSave()}
-            disabled={saving || !profile}
-            className="h-[40px] px-5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--well)] text-[13px] font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 active:translate-y-[1px]"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? "Saving..." : "Save profile"}
+        <div className="tools profile-footer">
+          {formError ? <p role="alert" className="option-hint">{formError}</p> :
+            <span>{dirty ? "Unsaved changes" : "Editing only"} · Save keeps the current session</span>}
+          <button disabled={saving} onClick={requestClose}>Cancel</button>
+          {running && preview===initialPreset && <button disabled={saving} onClick={()=>ask("restart")}>Apply &amp; Restart</button>}
+          <button className="primary inline-flex items-center gap-2" disabled={saving||!profile} onClick={()=>handleSave()}>
+            <Save size={15}/>{saving?"Saving…":"Save profile"}
           </button>
         </div>
       </div>
+      {decision && <dialog ref={confirm} aria-labelledby="profile-question" className="tools profile-confirm" onCancel={()=>ask(null)}>
+        <h3 id="profile-question">{decision==="discard"?"Discard unsaved changes?":decision==="remove"?"Remove "+preview+"?":"Save and restart llama-server?"}</h3>
+        <p>{decision==="restart"?"Restarting interrupts any response in progress and reloads the model.":
+          decision==="remove"?"This preset will be deleted when you save the profile.":"Your edits to this profile will be lost."}</p>
+        <div className="row justify-end">
+          <button onClick={()=>ask(null)}>Keep editing</button>
+          <button className="primary" onClick={()=>{
+            ask(null)
+            if(decision==="discard")onClose()
+            else if(decision==="remove")handleRemovePreset(preview)
+            else void handleSave(true)
+          }}>{decision==="restart"?"Save and restart":decision==="remove"?"Remove":"Discard changes"}</button>
+        </div>
+      </dialog>}
     </div>
-  );
+  )
 }

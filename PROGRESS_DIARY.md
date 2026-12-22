@@ -2,6 +2,13 @@
 
 ## Current State & Resume Pointer
 
+### Preset restart confirmation and profile editing, 2026-12-22
+
+- **Branch** `feat/searxng-mcp`. Preset changes from Dashboard, palette and tray ask for confirmation before interrupting an active server, defaulting to No. Selecting the current preset does nothing. Sleeping or stopped servers keep the choice for next launch. Server state is checked again after the prompt.
+- **Editor** Edit one preset at a time, model-wide settings or searchable launch options. The preview selector never activates a preset. Save preserves the current session. Apply & Restart, removal and abandoning edits require confirmation. Only the model-aware VRAM meter appears in the profile.
+- **Install pending** The paired installer hit EPERM staging a temporary file in `E:\AiAI launcher`. Both installed hashes stayed at 48389488. Quit AiAi and run `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` in user PowerShell, then check `npm.cmd run check:pair`. New build 8,608,256 bytes, SHA-256 `578B9C8FE2CFD08F80B3C45065DAD72B5B170A28F7E2F56399F104D23D1C0ECC`. Protected executable hash unchanged.
+- **Tests** TypeScript, Vite, release build, 13 Node tests and 60 mocked browser layouts passed including 12 profile flows with discard protection. Rust 99/100 including the new restart policy test. Existing Windows junction test failed at mklink /J. Still verify the native Yes/No prompt with a running model. No release or merge.
+
 ### Model profile layout fix, 2026-12-21
 
 - **Branch** `feat/searxng-mcp`. The user applied the previous 53E1F0C6 build and reported overlapping controls. Model profile now has one scrollable middle section with the VRAM estimate and command editor above the settings. Header and save actions stay visible. No runtime or personal configuration changes.

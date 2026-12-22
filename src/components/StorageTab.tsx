@@ -15,7 +15,7 @@ interface StorageTabProps {
   busy: boolean;
   onOpenGguf?: (path?: string) => void;
   onSelectModel: (modelId: string) => void;
-  onEditModel: (modelId: string) => void;
+  onEditModel: (modelId: string, tab?: "Model"|"Preset") => void;
   onError: (msg: string) => void;
   refreshSignal: number;
 }
@@ -207,7 +207,7 @@ export function StorageTab({
 
 <div className="tools row"><button aria-label="Pin model" aria-pressed={m.pinned} onClick={()=>pin(m)}>{m.pinned?"★":"☆"}</button>
 {m.note&&<span>{m.note}</span>}
-{!m.hf_repo?<>Local Only <button onClick={()=>onEditModel(m.id)}>Link HF Repo</button></>:<>
+{!m.hf_repo?<>Local Only <button onClick={()=>onEditModel(m.id,"Model")}>Link HF Repo</button></>:<>
 {results[m.id]&&(results[m.id].count?<><span>Update Available · {results[m.id].count} shards · {formatGiB(results[m.id].bytes)}</span><button disabled={pending} onClick={()=>check([m],true)}>Update Now</button></>:<span>Up to Date</span>)}<button disabled={pending} onClick={()=>check([m])}>Check</button></>}</div>
                     <div className="mt-1.5 pl-5 flex flex-wrap items-center gap-3 text-[13px] text-[var(--secondary)]">
                       <span>

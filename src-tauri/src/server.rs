@@ -305,6 +305,24 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn preset_requires_restart(status: ServerStateKind) -> bool {
+    matches!(
+        status,
+        ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
+    )
+}
+
+#[test]
+fn preset_restart_policy_covers_each_server_state() {
+    use ServerStateKind::*;
+    for state in [Ready, Generating, Loading] {
+        assert!(preset_requires_restart(state));
+    }
+    for state in [Sleeping, Error] {
+        assert!(!preset_requires_restart(state));
+    }
+}
+
 impl ServerManager {
     pub fn new(paths: PortablePaths, config: AppConfig) -> Self {
         let models_dir = paths.resolve_path(&config.general.models_dir);
@@ -1073,15 +1091,34 @@ impl ServerManager {
         app: AppHandle,
         preset_name: String,
     ) -> Result<(), String> {
+        // Prompt outside both locks so a pending decision cannot block generation or stop.
+        let (before, restart) = {
+            let guard = self.inner.lock().unwrap();
+            let active = &guard.config.active;
+            if active.preset == preset_name {
+                return Ok(());
+            }
+            (active.clone(), preset_requires_restart(guard.status))
+        };
+        if restart && !crate::launch::confirm_preset(&before.preset, &preset_name).await {
+            return Ok(());
+        }
+
         let _op = self.op_lock.lock().await;
         let was_active = {
             let mut guard = self.inner.lock().unwrap();
-            guard.config.active.preset = preset_name;
-            guard.config.save_atomic(&self.paths.config_path)?;
-            matches!(
-                guard.status,
-                ServerStateKind::Ready | ServerStateKind::Generating | ServerStateKind::Loading
-            )
+            let running = preset_requires_restart(guard.status);
+            if guard.config.active != before || running != restart {
+                return Err("Server state changed. Please select the preset again.".into());
+            }
+            if !guard.models.iter().any(|m| m.id == before.model && m.presets.contains(&preset_name)) {
+                return Err("This preset is no longer available.".into());
+            }
+            let mut config = guard.config.clone();
+            config.active.preset = preset_name;
+            config.save_atomic(&self.paths.config_path)?;
+            guard.config = config;
+            running
         };
 
         if was_active {
