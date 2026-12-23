@@ -2,6 +2,14 @@
 
 ## Current State & Resume Pointer
 
+### Spark merge and release preparation - 2026-12-23
+
+- **Current branch is main.** PR #1 merged at b2bcdc7fb09c4332ba7909da862d5b0eade10f4b. The entire tree matches feat/searxng-mcp at 3700e10. Keep that branch. The branch reference in AGENTS.md predates the merge.
+- **Post-merge verification** [Windows CI](https://github.com/Kinetix288/AiAi/actions/runs/51164368451) passed TypeScript, Vite, 114 Rust unit tests including the junction test, and two integration tests. One interactive test was ignored by design. Local Node tests passed 17/17. npm, lockfile, Cargo and Tauri agree on 0.3.0.
+- **Pending paired refresh** Git checkout changed the raw build fingerprint despite identical Git trees. The check compares exact bytes, including line endings. The optimized build from synced main passed the icon check, offline GGUF and notebook checks, MCP bridge and mock SearXNG. Verified staged executable in src-tauri/target/pending, 8,786,432 bytes, SHA-256 C3C7A0543EA2DB7BC6A38381809441DB1197E3CADAB7CF089BFB01CC185A623A. This is a standalone executable, not an installer.
+- **Next** Windows denied writing to E:\AiAI launcher. Both installed 0.3.0 copies still match at SHA-256 2FB13DFF04C5CE3CB430F05CD2E19A80A144C7C8A28529D7F7DFAFEDE2BAB1CF. With both apps closed run `node "E:\workspace\release020\repo\scripts\paired-build.mjs" apply` from user PowerShell, then check the pair. Protected E:\AIAI executable unchanged at 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1.
+- **Release hold** No v0.3.0 tag, NSIS rebuild or publication. Check live search citations after browser compaction and Dashboard benchmark ranking. When authorized, verify NSIS installation, upgrade and retained models in isolation. Draft highlights include the Spark dashboard, guided model fitting, external GGUF selection, preset restart confirmation, opt-in folder and shell tools, SearXNG and notebook support. Document session-wide shell permissions separately from per-request folder consent.
+
 ### Windows verification and Qwen measurements - 2026-12-22
 
 - **Branch** feat/searxng-mcp. Tests and documentation only. Both installed 0.3.0 Spark copies verified at SHA-256 2FB13DFF04C5CE3CB430F05CD2E19A80A144C7C8A28529D7F7DFAFEDE2BAB1CF. Protected executable unchanged at 9B94668CDCF456D2D0FE973DA1EF74180A105DB72A7AF07FDED00F40D91EE1E1. No personal settings changed.
