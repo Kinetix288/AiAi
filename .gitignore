@@ -38,3 +38,9 @@ logs/
 *.swp
 Thumbs.db
 Desktop.ini
+
+# Local project notes
+/AGENTS.md
+/PROGRESS_DIARY.md
+/AUDIT_NOTES.md
+/PHASE5_PLAN.md
