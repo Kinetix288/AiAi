@@ -46,6 +46,12 @@ jobs:
           "setup_sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Packaged $($setup.Name) ($($setup.Length) bytes) SHA-256: $hash"
 
+      - name: Test fresh install, upgrade from v0.2.0 and uninstall
+        timeout-minutes: 10
+        env:
+          SMOKE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -B tests/installer_smoke.py
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aiai-launcher-nsis
