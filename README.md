@@ -64,6 +64,10 @@ AiAi estimates memory for weights, context cache and runtime overhead. **GGUF** 
 | Apply edits later | **Save profile** keeps the current session running. Restart when ready or queue a restart for idle time. Switching a running preset asks for confirmation. |
 | Compare performance | Open **Performance & benchmarks**. Compare generation and prompt processing speeds separately. **BEST** marks the fastest recorded generation for each model and preset pair. |
 
+**Testing Qwen acceleration in the preview**
+
+Duplicate your preset first. In **Edit model profile > Optimize > Qwen acceleration & V cache**, choose **Apply MTP** only for models with multi-token prediction weights. The runtime must support draft MTP. **Apply MTP + Direct** also omits previous reasoning from later turns. Check the VRAM estimate before saving. F16 V cache can use more memory, and shared memory settings still take precedence. Use **Compare speeds** under **Performance & benchmarks** to see whether the change actually helps.
+
 ## Web search with SearXNG
 
 **Spark** can connect a tool-capable model to your existing SearXNG server. AiAi handles the MCP connection. You only need the server's private IPv4 address and HTTP port. No extra MCP service is needed on your NAS.
@@ -78,6 +82,12 @@ Try asking the model to check its sources.
 > Find the latest stable TrueNAS SCALE release. Read the official release notes, check the publication date, and link directly to the source. Tell me what you could not verify.
 
 Search queries travel over HTTP to your SearXNG server and may reach its search engines. Fetching articles contacts the source websites. Keep sensitive information out of searches. Check cited pages before relying on an answer, especially after conversation compaction.
+
+**Checking a quote in the preview**
+
+Open **Preferences > Check a citation**. Paste the public HTTPS article URL and 12 to 400 characters in the original language, then select **Check passage**. This works with the model stopped. A match confirms the wording on the page. Check the surrounding text and publication date before treating it as evidence for a claim. If the date is unavailable, you cannot establish freshness from this check alone.
+
+Leave **Save this match and check recall** off for a one-time check. Enable it to save a matching passage locally and verify that AiAi can retrieve it after chat compaction. Chats with recall enabled can access saved passages.
 
 ## Folder and shell access
 

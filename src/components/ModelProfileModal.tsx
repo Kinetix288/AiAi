@@ -27,7 +27,7 @@ export function ModelProfileModal({
   const reviewing=initialTab==="Recovery"
   const [tab,setTab]=useState<string>(reviewing?"Preset":initialTab)
   const pc=tab==="Folders & shell"
-  const optionsOpen=tab==="Launch options"||pc
+  const optionsOpen=tab==="Launch options"||pc||tab==="Optimize"
   const showCommand=["Preset","Model","Launch options","Optimize"].includes(tab)
   const original=useRef("")
   const confirm=useRef<HTMLDialogElement>(null)
@@ -323,7 +323,7 @@ export function ModelProfileModal({
           <fieldset disabled={!!draft || saving} className="profile-fields">
             {showCommand&&profile.memory && <p className="profile-tip">Preferences → Memory &amp; context overrides context, KV type, placement, parallel slots and prompt cache for all presets.</p>}
             {pc?<ToolPicker key={preview} profile={profile} preset={preview} options={options} error={optionsError} lan={lan} running={running&&preview===initialPreset} change={p=>{setProfile(p);setFormError("")}}/>:
-              ["Optimize","Modes & MCP","Notes"].includes(tab)?<Studio key={tab+preview} tab={tab} id={modelId} p={profile} name={preview} change={p=>{setProfile(p);setFormError("")}} select={setPreview}/> : optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
+              ["Optimize","Modes & MCP","Notes"].includes(tab)?<Studio options={options} optionsError={optionsError} key={tab+preview} tab={tab} id={modelId} p={profile} name={preview} change={p=>{setProfile(p);setFormError("")}} select={setPreview}/> : optionsOpen ? optionsError ? <p role="alert">{optionsError}</p> :
               !options.length ? <p role="status">Reading options from your llama-server…</p> :
               <LaunchOptions openAccess={()=>setTab("Folders & shell")} key={preview} profile={profile} preset={preview} options={options} lan={lan} running={running}
                 change={p=>{setFormError("");setProfile(p)}}/> : tab==="Model" ? <>

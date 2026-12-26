@@ -1,12 +1,13 @@
 import { useState,useRef,useEffect } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { importSampling,sampling,tune } from "../utils/tuning"
+import type { Option } from "../utils/launchOptions"
+import { accelerate, importSampling,sampling,tune } from "../utils/tuning"
 import type { Access, ModelProfileConfig as Profile, ServerSnapshot, VramEstimate, BenchmarkResult } from "../types"
 
 type Plan={estimate:VramEstimate,host:number,ram:boolean}
 type Result={gpu:string,architecture:string,layers:number,ceiling:number,free:number,speed?:Plan,long?:Plan}
-type Source={title:string,url:string,quote:string,published_date?:string,checked_at?:string}
-type Props={p:Profile,id:string,name:string,change:(p:Profile)=>void,select:(s:string)=>void,tab:string}
+import {Passage, type Source} from "./CitationCheck"
+type Props={options:Option[],optionsError:string,p:Profile,id:string,name:string,change:(p:Profile)=>void,select:(s:string)=>void,tab:string}
 const empty:Access={mode:"",url:"",tools:[],notes:false,workspace:false}
 const modes:Record<string,string>={
   "":"Keep existing launch flags and automatic search integration. Raw shell permissions apply to the entire server session.",
@@ -18,7 +19,7 @@ const modes:Record<string,string>={
   Private:"Localhost with --offline and no launcher tools. This does not block all network traffic."
 }
 const gib=(v:number)=>(v/1024).toFixed(1)+" GiB"
-export function Studio({p,id,name,change,select,tab}:Props){
+export function Studio({p,id,name,change,select,tab,options,optionsError}:Props){
   const [msg,message]=useState("")
   const [result,set]=useState<Result>()
   const [history,versions]=useState<[string,Profile][]>([])
@@ -31,6 +32,15 @@ export function Studio({p,id,name,change,select,tab}:Props){
   const [query,search]=useState("")
   const [hits,sources]=useState<Source[]>([])
   const [busy,working]=useState(false)
+  const [undo,setUndo]=useState<{before:Profile,after:Profile}>()
+  const supported=(flag:string)=>options.some(o=>o.names.includes(flag))
+  const mtp=supported("--spec-draft-n-max")&&options.some(o=>o.flag==="--spec-type"&&o.choices.includes("draft-mtp"))
+  const boost=(direct:boolean)=>run(async()=>{
+    const after=accelerate(p,name,direct)
+    setUndo({before:p,after})
+    change(after)
+    message("Draft updated. Check the command and memory estimate before saving.")
+  })
   const current=p.presets[name]
   const access=current.access??empty
   const edit=(values:Partial<typeof current>)=>change({...p,presets:{...p.presets,[name]:{...current,...values}}})
@@ -67,6 +77,17 @@ export function Studio({p,id,name,change,select,tab}:Props){
           </section>)}</div>
         <p>Estimates reserve 15% VRAM and 3 GiB RAM. Other GPU users and uneven layer sizes can affect fit. One slot, Flash Attention, Q8 K and F16 V. {p.memory?"Context and KV placement change for every preset with this shared memory plan.":"Prompt RAM cache set to zero."}</p>
       </>:!msg&&<p>Checking model and hardware…</p>}
+      <details><summary>Qwen acceleration &amp; V cache</summary>
+        <p>For models with multi-token prediction weights. Draft two tokens at a time and use F16 values, including when the driver disables Flash Attention. F16 can use more VRAM.</p>
+        <p>Keep reasoning settings as they are or choose Direct to omit prior reasoning. Context length, offload, prompt caching and permissions stay in place.</p>
+        {optionsError?<p role="alert">{optionsError}</p>:!options.length?<p>Reading runtime options…</p>:!mtp?<p>This runtime does not advertise draft MTP with a token limit.</p>:
+          <div className="row">
+            <button disabled={busy} onClick={()=>boost(false)}>Apply MTP</button>
+            {supported("--no-reasoning-preserve")&&<button disabled={busy} onClick={()=>boost(true)}>Apply MTP + Direct</button>}
+            {undo?.after===p&&<button onClick={()=>{change(undo.before);setUndo(undefined);message("Acceleration draft reverted.")}}>Undo</button>}
+          </div>}
+        <p>Only this preset changes. Save a duplicate first to compare speeds in Dashboard.</p>
+      </details>
       <details><summary>Compare presets</summary>
         <button disabled={busy} onClick={()=>run(async()=>{
           const data:[string,VramEstimate][]=[]
@@ -129,7 +150,7 @@ export function Studio({p,id,name,change,select,tab}:Props){
         const data=JSON.parse(await invoke<string>("saved_evidence",{query}))
         sources(data.saved_sources);message(data.saved_sources.length+" saved quote matches. Recheck dates and claims before relying on them.")
       })}>Look up saved sources</button>
-      {hits.map(v=><section key={v.url}><strong>{v.title}</strong><p>{v.url}</p><p>Published {v.published_date||"unknown"} · Checked {v.checked_at}</p><blockquote>{v.quote}</blockquote></section>)}
+      {hits.map(v=><Passage key={v.evidence_id || v.url} source={v}/>)}
     </>}
     {msg&&<strong role="status">{msg}</strong>}
   </div>
@@ -138,11 +159,12 @@ export function Studio({p,id,name,change,select,tab}:Props){
 export function Race({snap}:{snap:ServerSnapshot}){
   const [status,show]=useState("")
   const [busy,set]=useState(false)
+  const [ranking,rank]=useState<BenchmarkResult[]>([])
   const stop=useRef(false)
   useEffect(()=>()=>{stop.current=true},[])
   const names=snap.models.find(m=>m.id===snap.active_model_id)?.presets??[]
   async function start(){
-    stop.current=false;set(true)
+    stop.current=false;set(true);rank([])
     const scores:BenchmarkResult[]=[]
     let previous=snap.active_preset
     function check(s:ServerSnapshot,key:string){
@@ -168,6 +190,7 @@ export function Race({snap}:{snap:ServerSnapshot}){
         const result=await invoke<BenchmarkResult>("run_speed_test")
         if(result.model_id!==snap.active_model_id||result.preset!==preset||stop.current)throw Error("Comparison stopped.")
         scores.push(result)
+        rank([...scores].sort((a,b)=>b.predicted_per_second-a.predicted_per_second))
       }
       const top=scores.sort((a,b)=>b.predicted_per_second-a.predicted_per_second)[0]
       show("Fastest generation · "+top.preset+" · "+top.predicted_per_second.toFixed(1)+" tok/s")
@@ -178,5 +201,12 @@ export function Race({snap}:{snap:ServerSnapshot}){
     {busy?<button onClick={()=>{stop.current=true;show("Stopping after the current operation")}}>Stop comparison</button>:
     <button disabled={snap.status!=="ready"||names.length<2||snap.benchmark_running||snap.pending_settings||snap.restart_queued} onClick={start}>Test all presets</button>}
     <p role="status">{status}</p>
+    {ranking.length>0&&ranking[0].model_id===snap.active_model_id&&<ol className="speed-ranking">
+      {ranking.map((r,i)=><li key={r.preset}>
+        <strong>{i+1}. {r.preset}</strong>
+        <span>{r.predicted_per_second.toFixed(1)} tok/s</span>
+        <span>{r.draft_acceptance_rate==null?"":r.draft_acceptance_rate.toFixed(1)+"% MTP"}</span>
+      </li>)}
+    </ol>}
   </details>
 }

@@ -345,3 +345,15 @@ progress::-webkit-progress-value {background:var(--accent)}
 .access-card .shell-choice label {line-height:1.35}
 .access-card .access-title span {font-size:11px}
 .profile-fields:has(.pc-access) {margin-top:0}
+
+.citation label {margin:10px 0}
+.citation .remember {display:flex;align-items:center;gap:8px}
+.citation textarea {width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--well);color:inherit;resize:vertical}
+.citation-result {margin-top:12px;min-width:0;overflow-wrap:anywhere;user-select:text}
+.citation-result blockquote {margin:10px 0;padding:8px 12px;border-left:2px solid var(--accent);background:var(--well)}
+.citation-result code {white-space:normal}
+.citation-result button {margin-right:8px}
+
+.speed-ranking li {display:flex;flex-wrap:wrap;gap:8px 18px;border-top:1px solid var(--line);padding:9px 0}
+.speed-ranking li strong {flex:1 1 9rem}
+.speed-ranking li span {font-variant-numeric:tabular-nums;color:var(--secondary)}

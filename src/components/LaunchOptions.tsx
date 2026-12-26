@@ -5,7 +5,7 @@ import type {ModelProfileConfig} from "../types"
 import {availableTools,current,defaultValue,restriction,selectedTools,updateOption,type Option} from "../utils/launchOptions"
 
 const toolLabels:Record<string,string>={
-  list_shared_folder:"List shared folders",read_shared_text:"Read shared text files",
+  find_notes:"Search model notebook", list_shared_folder:"List shared folders",read_shared_text:"Read shared text files",
   list_workspace:"List workspace",workspace_tree:"List workspace directories",windows_version:"Check Windows version",
   exec_shell_command:"Run commands on this PC",read_file:"Read files",write_file:"Write files",
   edit_file:"Edit files",file_glob_search:"Find files by name",grep_search:"Search file contents",get_info:"Get system information"

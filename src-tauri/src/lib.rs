@@ -429,7 +429,7 @@ pub fn run(
             memory::prompt_cache,
             mcp::get_searxng,
             mcp::set_searxng,
-            mcp::check_search_tool,
+            mcp::check_search_tool, mcp::check_citation,
             mcp::registered_pc_tools,
             get_snapshot,
             open_web_ui,

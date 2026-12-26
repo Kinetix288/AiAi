@@ -1,3 +1,4 @@
+import {CitationCheck} from "./CitationCheck"
 import {useState,useEffect} from "react"
 import {invoke} from "@tauri-apps/api/core"
 import {listen} from "@tauri-apps/api/event"
@@ -73,6 +74,7 @@ export function Preferences({visible,model,error,server}:{server:ServerSnapshot,
  <div className="row"><button className="primary" onClick={()=>action("save")}>Save Settings</button><button onClick={()=>action("snapshot")}>Snapshot Saved Config</button><button onClick={()=>action("restore")}>Restore Snapshot</button>{note}</div>
  <MemorySettings key={server.active_model_id} server={server}/>
  <SearchSettings server={server}/>
+ <CitationCheck/>
  <details className="editor">
   <summary>Model storage relocation</summary>
   <div className="row">

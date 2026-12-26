@@ -200,13 +200,41 @@ pub async fn registered_pc_tools(
     Ok(pc_names(list))
 }
 
-fn pc_names(list:&[Value])->Vec<String>{
-    list.iter()
-        .filter(|t| t["type"]=="server" ||
-            (t["type"]=="mcp" && t["mcp_server"]=="aiai" &&
-             matches!(t["tool"].as_str(),Some("read_shared_text"|"list_shared_folder"|"list_workspace"|"workspace_tree"|"windows_version"))))
-        .filter_map(|t| t["tool"].as_str().map(str::to_owned))
-        .collect()
+fn pc_names(list: &[Value]) -> Vec<String> {
+    let mut names = Vec::new();
+    for tool in list {
+        let Some(raw) = tool["tool"].as_str() else { continue };
+        let name = match tool["type"].as_str() {
+            Some("server") => raw,
+            Some("mcp") if tool["mcp_server"] == "aiai" => {
+                // Some llama-server builds qualify the tool name with its MCP server.
+                let local = raw.strip_prefix("aiai_").unwrap_or(raw);
+                if !matches!(local, "read_shared_text" | "list_shared_folder" |
+                    "list_workspace" | "workspace_tree" | "windows_version" | "find_notes") {
+                    continue;
+                }
+                local
+            }
+            _ => continue,
+        };
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+#[test]
+fn pc_names_accept_qualified_own_tools_once() {
+    let items = json!([
+        {"type":"mcp","mcp_server":"aiai","tool":"aiai_list_shared_folder"},
+        {"type":"mcp","mcp_server":"aiai","tool":"list_shared_folder"},
+        {"type":"mcp","mcp_server":"aiai","tool":"aiai_read_shared_text"},
+        {"type":"mcp","mcp_server":"aiai","tool":"aiai_find_notes"},
+        {"type":"mcp","mcp_server":"remote","tool":"aiai_windows_version"},
+        {"type":"mcp","mcp_server":"aiai","tool":"aiai_exec_shell_command"}
+    ]);
+    assert_eq!(pc_names(items.as_array().unwrap()), ["list_shared_folder", "read_shared_text", "find_notes"]);
 }
 
 #[test]
@@ -218,6 +246,68 @@ fn pc_names_include_shared_folders_but_exclude_remote_tools(){
         {"type":"mcp","mcp_server":"other","tool":"read_shared_text"},
         {"type":"mcp","mcp_server":"aiai","tool":"remote_echo"}]);
     assert_eq!(pc_names(items.as_array().unwrap()),["exec_shell_command","read_shared_text","list_shared_folder"]);
+}
+
+// A manual check does not require an active model or send the passage to a search engine.
+#[tauri::command]
+pub async fn check_citation(
+    mgr: State<'_, Arc<ServerManager>>,
+    url: String,
+    quote: String,
+    remember: bool,
+) -> Result<Value, String> {
+    let count = quote.split_whitespace().collect::<Vec<_>>().join(" ").chars().count();
+    if !(12..=400).contains(&count) {
+        return Err("Paste 12 to 400 characters from the original article.".into());
+    }
+    let raw = article::read(&json!({"url":url.trim(), "quote":quote}), true).await?;
+    let mut result: Value = serde_json::from_str(&raw).map_err(|_| "Invalid article response")?;
+    if remember && result["quote_found"] == true {
+        match save_and_recall(&mgr.paths, &mut result) {
+            Ok(()) => result["recalled"] = json!(true),
+            Err(reason) => result["storage_warning"] = json!(reason),
+        }
+    }
+    Ok(result)
+}
+
+fn save_and_recall(paths: &PortablePaths, result: &mut Value) -> Result<(), String> {
+    crate::evidence::save(paths, result).map_err(|_| "Could not save this passage.")?;
+    let id = result["evidence_id"].as_str().ok_or("Missing evidence ID.")?;
+    let response = crate::evidence::recall(paths, id).map_err(|_| "Could not read saved sources.")?;
+    let data: Value = serde_json::from_str(&response).map_err(|_| "Invalid evidence response.")?;
+    if recalled_match(result, &data) {
+        Ok(())
+    } else {
+        Err("Could not confirm recall of this exact passage.".into())
+    }
+}
+
+fn recalled_match(proof: &Value, response: &Value) -> bool {
+    // The article reader returns the validated final URL after same-origin redirects.
+    proof["quote_found"] == true
+        && ["evidence_id", "url", "quote"].iter().all(|k| proof[*k].is_string())
+        && response["saved_sources"].as_array().is_some_and(|items| items.iter().any(|row| {
+            row["quote_found"] == true && ["evidence_id", "url", "quote", "published_date"]
+                .iter().all(|k| row[*k] == proof[*k])
+        }))
+}
+
+#[test]
+fn citation_recall_requires_the_same_final_article_and_passage() {
+    let mut proof = json!({"url":"https://example.org/final", "quote":"A sample passage.",
+        "published_date":null, "quote_found":true});
+    let dir = std::env::temp_dir().join(format!("citation-{}",rand::random::<u64>()));
+    std::fs::create_dir(&dir).unwrap();
+    let paths = PortablePaths::from_root(dir.clone());
+    save_and_recall(&paths, &mut proof).unwrap();
+    for key in ["url", "quote", "published_date", "evidence_id", "quote_found"] {
+        let mut changed = proof.clone();
+        changed[key] = json!("different");
+        assert!(!recalled_match(&proof, &json!({"saved_sources":[changed]})));
+    }
+    assert!(!recalled_match(&proof, &json!({"saved_sources":[]})));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tauri::command]

@@ -45,3 +45,25 @@ export function diagnose(log:string){
   if(/failed to open|no such file|missing shard/i.test(log))return "Check the model path, all split files and read permissions."
   return ""
 }
+
+// Keep acceleration independent of shared context, cache location and access permissions.
+export function accelerate(profile:ModelProfileConfig,preset:string,direct:boolean) {
+  const values=["--spec-type","--spec-draft-n-max","-ctv","--cache-type-v"]
+  const args=profile.presets[preset].args
+  if(profile.extra_args.some(a=>values.includes(key(a))))
+    throw Error("Remove speculative decoding or V cache overrides from Extra arguments first.")
+  const layers=[...profile.base_args,...args]
+  if(layers.some((s,i)=>key(s)==="--spec-type" && !["none","draft-mtp"].includes(s.split("=")[1]??layers[i+1])) ||
+    layers.some(s=>["--model-draft","-md","--spec-draft-model","--draft-model"].includes(key(s))))
+    throw Error("This preset uses a different draft method. Review its launch options first.")
+  if(direct && [...layers,...profile.extra_args].some(s=>key(s)==="--reasoning-preserve"))
+    throw Error("Remove the explicit reasoning preservation flag before choosing Direct.")
+  const next=structuredClone(profile)
+  const updated=strip(args,values)
+  updated.push("--spec-type","draft-mtp","--spec-draft-n-max","2")
+  if(!profile.memory) updated.push("-ctv","f16")
+  if(direct && ![...layers,...profile.extra_args].some(a=>key(a)==="--no-reasoning-preserve"))
+    updated.push("--no-reasoning-preserve")
+  next.presets[preset].args=updated
+  return next
+}
